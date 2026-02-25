@@ -1,0 +1,13 @@
+pandas
+requests
+beautifulsoup4
+selenium
+selenium-stealth
+customtkinter
+python-dotenv
+packaging
+Pillow
+openpyxl
+
+# Optional, for a more modern appearance
+darkdetect
