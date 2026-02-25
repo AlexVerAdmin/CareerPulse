@@ -75,6 +75,10 @@ class HelpTab(ctk.CTkScrollableFrame):
 
             self._add_help_section("📊 Аналитика", 
                 "Наглядные графики вашей активности на Dashboard. Видьте прогресс и эффективность воронки.")
+            
+            self._add_help_section("🚀 Планы (Roadmap)", 
+                "Мы постоянно развиваемся! В будущих релизах: прямая интеграция с LinkedIn и Indeed, "
+                "AI-генерация сопроводительных писем и автоматический парсинг PDF-резюме.")
         elif lang == "UA":
             self._add_help_section("👤 Розумні Профілі", 
                 "Створюйте окремі профілі для різних ролей (наприклад, 'Python Developer' та 'Data Analyst'). "
@@ -90,6 +94,10 @@ class HelpTab(ctk.CTkScrollableFrame):
 
             self._add_help_section("📊 Аналітика", 
                 "Наочні графіки вашої активності на Dashboard. Бачте прогрес та ефективність воронки.")
+            
+            self._add_help_section("🚀 Планы (Roadmap)", 
+                "Майбутні оновлення: пряма інтеграція з LinkedIn та Indeed, "
+                "AI-генерація супровідних листів та автоматичний парсинг резюме.")
         else:
             self._add_help_section("👤 Smart Profiles", 
                 "Create separate profiles for different roles (e.g., 'Python Dev' and 'Data Analyst'). "
@@ -106,6 +114,10 @@ class HelpTab(ctk.CTkScrollableFrame):
             self._add_help_section("📊 Analytics", 
                 "Visual charts of your activity on the Dashboard. See your progress and funnel efficiency.")
 
+            self._add_help_section("🚀 Roadmap", 
+                "Upcoming features: Native LinkedIn & Indeed integration, AI Cover Letter generator, "
+                "and automatic career history analysis.")
+
         # Footer
         footer = ctk.CTkFrame(self.container, fg_color="transparent")
         footer.pack(pady=30, padx=20, fill="x")
@@ -117,7 +129,7 @@ class HelpTab(ctk.CTkScrollableFrame):
         else:
             git_text = "Visit GitHub"
             
-        btn = ctk.CTkButton(footer, text=git_text, height=35, command=lambda: webbrowser.open("https://github.com/your-username/CareerPulse"))
+        btn = ctk.CTkButton(footer, text=git_text, height=35, command=lambda: webbrowser.open("https://github.com/AlexVerAdmin/CareerPulse"))
         btn.pack(side="left")
 
     def _add_help_section(self, title, content):
