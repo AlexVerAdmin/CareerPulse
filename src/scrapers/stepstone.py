@@ -21,7 +21,10 @@ class StepStoneScraper:
         cfg = domain_map.get(country.upper(), domain_map["DE"])
         
         # If location is provided, we use it. Otherwise, use country default.
-        dest_loc = location.replace(' ', '-') if location else cfg['loc']
+        if location:
+            dest_loc = f"in-{location.replace(' ', '-')}"
+        else:
+            dest_loc = cfg['loc']
         
         search_query = query.replace(' ', '-')
         url = f"{cfg['url']}/jobs/{search_query}/{dest_loc}?page={page}"
@@ -31,10 +34,11 @@ class StepStoneScraper:
             
             soup = BeautifulSoup(response.text, "html.parser")
             for item in soup.find_all("article"):
-                title_elem = item.find("h2")
+                # New selectors based on recent StepStone HTML structure
                 link_elem = item.find("a", href=re.compile(r"/stellenangebote--"))
-                if not title_elem or not link_elem: continue
+                if not link_elem: continue
                 
+                title = link_elem.get_text(strip=True)
                 job_url = link_elem["href"]
                 if not job_url.startswith("http"): job_url = cfg['url'] + job_url
                 
@@ -42,12 +46,18 @@ class StepStoneScraper:
                 id_match = re.search(r"-(\d+)\.html", job_url)
                 job_id = id_match.group(1) if id_match else str(hash(job_url))
                 
-                company_elem = item.find("a", href=re.compile(r"/cmp/")) or \
+                # Попытка найти компанию через современные классы или data-test
+                company_elem = item.find("div", class_="res-2rr2wk") or \
+                               item.find("span", class_=re.compile(r"res-1bl90s9|res-dhwsg9")) or \
                                item.find("div", {"data-test": "job-item-company-name"})
+                
                 company = company_elem.get_text(strip=True) if company_elem else "Unknown"
                 
-                location_elem = item.find("span", {"data-test": "job-item-location"}) or \
+                # Попытка найти локацию
+                location_elem = item.find("div", class_="res-12jlzgf") or \
+                                item.find("span", class_=re.compile(r"res-skl634")) or \
                                 item.find("div", {"data-test": "job-item-location"})
+                
                 location_val = location_elem.get_text(strip=True) if location_elem else ("Germany" if country=="DE" else country)
                 
                 # Если компания Unknown, попробуем вытащить из URL
@@ -58,7 +68,7 @@ class StepStoneScraper:
 
                 all_jobs.append({
                     "id": job_id,
-                    "title": title_elem.get_text(strip=True),
+                    "title": title,
                     "company": company,
                     "location": location_val,
                     "url": job_url,

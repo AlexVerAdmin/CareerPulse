@@ -49,28 +49,38 @@ class XingScraper:
                 title_elem = container.find(['h2', 'h3'])
                 title = title_elem.get_text(strip=True) if title_elem else link.get_text(strip=True).split("|")[0]
                 
-                # Пытаемся найти компанию
+                # Пытаемся найти компанию более надежно
                 company = "Unknown"
-                company_elem = container.find('p', class_=re.compile(r'CompanyLine')) or \
-                               container.find('span', class_=re.compile(r'CompanyName'))
+                company_elem = container.find('p', class_=re.compile(r'CompanyLine|company_line')) or \
+                               container.find('span', class_=re.compile(r'CompanyName|company_name')) or \
+                               container.find('div', class_=re.compile(r'companyName'))
                 
                 parts = [p.strip() for p in full_text.split("|") if p.strip()]
                 if company_elem:
                     company = company_elem.get_text(strip=True)
                 else:
-                    if len(parts) > 1:
+                    # Попытка найти во второй части
+                    if len(parts) > 1 and parts[1].lower() != title.lower():
                         company = parts[1]
                 
                 # Локация
                 job_location = location
-                loc_elem = container.find('p', class_=re.compile(r'LocationLine')) or \
-                           container.find('span', class_=re.compile(r'LocationName'))
+                loc_elem = container.find('p', class_=re.compile(r'LocationLine|location_line')) or \
+                           container.find('span', class_=re.compile(r'LocationName|location_name')) or \
+                           container.find('div', class_=re.compile(r'locationName|location_name'))
+                
                 if loc_elem:
                     job_location = loc_elem.get_text(strip=True)
                 elif len(parts) > 2:
-                    job_location = parts[2]
+                    # Если компания нашлась в parts[1], то тут город
+                    candidate = parts[2]
+                    if any(char.isdigit() for char in candidate) or "," in candidate or len(candidate) < 20:
+                        job_location = candidate
 
+                # Санитарность полей (XING иногда мешает компанию и локацию)
                 job_location = job_location.split("•")[0].strip()
+                if company.lower() == title.lower() and len(parts) > 2:
+                    company = parts[1] # fallback
                 
                 # Зарплата
                 salary_text = re.search(r'(\d[\d\.\s]*€|\d[\d\.\s]*\s*Euro|от\s*[\d\.\s]+)', full_text, re.I)

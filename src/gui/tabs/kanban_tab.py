@@ -1,7 +1,8 @@
 import customtkinter as ctk
 from utils.translations import TRANSLATIONS
 from utils.config_manager import ConfigManager
-from tkinter import messagebox, filedialog
+from tkinter import filedialog
+from gui.gui_utils import messagebox
 import webbrowser
 import os
 import csv
@@ -32,8 +33,13 @@ class KanbanTab(ctk.CTkFrame):
         self.refresh_btn.pack(side="right", padx=5)
 
         self.columns = {}
-        self.column_titles = ["wishlist", "applied", "interview", "offer", "rejected"]
+        # New "response_received" state added between "applied" and "interview"
+        self.column_titles = ["wishlist", "applied", "response_received", "interview", "offer", "rejected"]
         
+        # Grid layout for columns (update to 6 columns)
+        self.grid_columnconfigure((0, 1, 2, 3, 4, 5), weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
         for i, col_key in enumerate(self.column_titles):
             col_frame = ctk.CTkFrame(self)
             col_frame.grid(row=1, column=i, padx=5, pady=5, sticky="nsew")
@@ -127,7 +133,6 @@ class KanbanTab(ctk.CTkFrame):
         self.load_data()
 
     def delete_entry(self, app_id):
-        from tkinter import messagebox
         if messagebox.askyesno("Confirm", "Delete this record?"):
             self.db_manager.delete_vacancy_permanently(app_id)
             self.load_data()

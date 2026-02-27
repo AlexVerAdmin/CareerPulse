@@ -29,8 +29,13 @@ class DatabaseManager:
                 profile_id INTEGER,
                 status TEXT DEFAULT 'search_result',
                 applied_date TEXT,
+                response_date TEXT,
+                interview_date TEXT,
+                offer_date TEXT,
                 resume_path TEXT,
                 request_path TEXT,
+                app_docs TEXT, -- JSON list of paths
+                resp_docs TEXT, -- JSON list of paths
                 first_seen TEXT,
                 last_seen TEXT,
                 is_active INTEGER DEFAULT 1,
@@ -87,6 +92,21 @@ class DatabaseManager:
             
             if "extracted_skills" not in columns:
                 cursor.execute("ALTER TABLE vacancies ADD COLUMN extracted_skills TEXT")
+
+            if "app_docs" not in columns:
+                cursor.execute("ALTER TABLE vacancies ADD COLUMN app_docs TEXT")
+            if "resp_docs" not in columns:
+                cursor.execute("ALTER TABLE vacancies ADD COLUMN resp_docs TEXT")
+            
+            if "response_date" not in columns:
+                try: cursor.execute("ALTER TABLE vacancies ADD COLUMN response_date TEXT")
+                except: pass
+            if "interview_date" not in columns:
+                try: cursor.execute("ALTER TABLE vacancies ADD COLUMN interview_date TEXT")
+                except: pass
+            if "offer_date" not in columns:
+                try: cursor.execute("ALTER TABLE vacancies ADD COLUMN offer_date TEXT")
+                except: pass
 
             # 3. Salary History
             cursor.execute('''
@@ -164,7 +184,7 @@ class DatabaseManager:
     def save_vacancies(self, jobs, profile_id):
         if not jobs: return 0
         from data_utils import get_job_signature, normalize_location, fix_mojibake
-        today = datetime.now().strftime("%Y-%m-%d")
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         new_count = 0
         
         with sqlite3.connect(self.db_path) as conn:
@@ -188,27 +208,35 @@ class DatabaseManager:
                     
                     signature = get_job_signature(title, company, location)
 
-                    cursor.execute("SELECT signature FROM vacancies WHERE signature = ?", (signature,))
-                    exists = cursor.fetchone()
+                    cursor.execute("SELECT id, length(description) FROM vacancies WHERE signature = ?", (signature,))
+                    exists_row = cursor.fetchone()
+                    exists = exists_row[0] if exists_row else None
+                    current_desc_len = exists_row[1] if exists_row and exists_row[1] else 0
 
                     # Convert all values to strings/numbers to avoid dict binding errors
                     api_id = str(job.get('api_id') or job.get('id', '0'))
                     country_api = str(job.get('country_search') or job.get('country_api', 'DE'))
-                    s_min = job.get('salary_min')
-                    s_max = job.get('salary_max')
-                    desc = job.get('description', '')
+                    s_min = job.get('salary_min') or 0
+                    s_max = job.get('salary_max') or 0
+                    desc = str(job.get('description') or '')
                     url = str(job.get('url') or job.get('redirect_url', ''))
                     source = str(job.get('source', 'unknown'))
-                    trans_desc = job.get('translated_description')
-                    skills = job.get('extracted_skills')
-                    status = job.get('status', 'search_result')
+                    trans_desc = str(job.get('translated_description') or '')
+                    skills = str(job.get('extracted_skills') or '')
+                    status = str(job.get('status', 'search_result'))
+
+                    from utils.logger import logger
+                    if exists:
+                        logger.log(f"[DB] Attempting update for ID {exists} (New Desc Len: {len(desc)})")
 
                     cursor.execute('''
                         INSERT INTO vacancies (signature, api_id, title, company, location, country_api, 
                                               salary_min, salary_max, salary_is_predicted, description, created, 
                                               url, source, profile_id, first_seen, last_seen, status, 
-                                              translated_description, extracted_skills)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                              translated_description, extracted_skills, 
+                                              applied_date, response_date, interview_date, offer_date,
+                                              app_docs, resp_docs)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(signature) DO UPDATE SET 
                             last_seen = excluded.last_seen,
                             is_active = 1,
@@ -216,17 +244,23 @@ class DatabaseManager:
                                 WHEN excluded.status != 'search_result' THEN excluded.status 
                                 ELSE vacancies.status 
                             END,
-                            url = COALESCE(excluded.url, vacancies.url),
+                            url = COALESCE(NULLIF(excluded.url, ''), vacancies.url),
                             description = CASE
-                                WHEN length(excluded.description) > length(vacancies.description) THEN excluded.description
+                                WHEN length(COALESCE(excluded.description, '')) > length(COALESCE(vacancies.description, '')) THEN excluded.description
                                 ELSE vacancies.description
                             END,
-                            translated_description = COALESCE(excluded.translated_description, vacancies.translated_description),
-                            extracted_skills = COALESCE(excluded.extracted_skills, vacancies.extracted_skills),
-                            company = excluded.company,
-                            location = excluded.location,
-                            salary_min = COALESCE(excluded.salary_min, vacancies.salary_min),
-                            salary_max = COALESCE(excluded.salary_max, vacancies.salary_max)
+                            translated_description = COALESCE(NULLIF(excluded.translated_description, ''), vacancies.translated_description),
+                            extracted_skills = COALESCE(NULLIF(excluded.extracted_skills, ''), vacancies.extracted_skills),
+                            company = COALESCE(NULLIF(excluded.company, 'Unknown'), vacancies.company),
+                            location = COALESCE(NULLIF(excluded.location, 'Germany'), vacancies.location),
+                            salary_min = CASE WHEN excluded.salary_min > 0 THEN excluded.salary_min ELSE vacancies.salary_min END,
+                            salary_max = CASE WHEN excluded.salary_max > 0 THEN excluded.salary_max ELSE vacancies.salary_max END,
+                            applied_date = COALESCE(NULLIF(excluded.applied_date, ''), vacancies.applied_date),
+                            response_date = COALESCE(NULLIF(excluded.response_date, ''), vacancies.response_date),
+                            interview_date = COALESCE(NULLIF(excluded.interview_date, ''), vacancies.interview_date),
+                            offer_date = COALESCE(NULLIF(excluded.offer_date, ''), vacancies.offer_date),
+                            app_docs = COALESCE(NULLIF(excluded.app_docs, '[]'), vacancies.app_docs),
+                            resp_docs = COALESCE(NULLIF(excluded.resp_docs, '[]'), vacancies.resp_docs)
                     ''', (
                         signature,
                         api_id,
@@ -242,23 +276,34 @@ class DatabaseManager:
                         url,
                         source,
                         profile_id,
-                        today,
-                        today,
+                        now_ts,
+                        now_ts,
                         status,
                         trans_desc,
-                        skills
+                        skills,
+                        job.get("applied_date", ""),
+                        job.get("response_date", ""),
+                        job.get("interview_date", ""),
+                        job.get("offer_date", ""),
+                        job.get("app_docs", "[]"),
+                        job.get("resp_docs", "[]")
                     ))
                     
-                    # Get the assigned system ID (numeric)
-                    cursor.execute("SELECT id FROM vacancies WHERE signature = ?", (signature,))
-                    row = cursor.fetchone()
-                    if row:
-                        job['id'] = row[0]
-
                     if not exists:
                         new_count += 1
+                        logger.log(f"[DB] Inserted NEW job: {title} ({signature})")
+                    else:
+                        logger.log(f"[DB] Successfully updated job ID {exists}. Description length now in DB.")
+                        
+                    # Get/Update the assigned system ID (numeric)
+                    cursor.execute("SELECT id FROM vacancies WHERE signature = ?", (signature,))
+                    res_row = cursor.fetchone()
+                    if res_row:
+                        job['id'] = res_row[0]
+                        
                 except Exception as e:
-                    print(f"[DB Error] {e}")
+                    from utils.logger import logger
+                    logger.log(f"[DB Error] {e}", "ERROR")
             conn.commit()
         return new_count
 
@@ -275,7 +320,7 @@ class DatabaseManager:
             query += f" AND status IN ({placeholders})"
             params.extend(status_list)
 
-        query += " ORDER BY last_seen DESC, created DESC"
+        query += " ORDER BY first_seen DESC, last_seen DESC"
 
         with sqlite3.connect(self.db_path) as conn:
             return pd.read_sql_query(query, conn, params=params)
@@ -304,6 +349,18 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM vacancies WHERE signature = ?", (signature,))
             conn.commit()
+
+    def get_vacancies_with_profiles(self):
+        """Returns all vacancies joined with profile names for global statistics."""
+        query = '''
+            SELECT v.*, p.name as profile_name 
+            FROM vacancies v
+            JOIN profiles p ON v.profile_id = p.id
+            WHERE v.is_active = 1
+            ORDER BY v.first_seen DESC
+        '''
+        with sqlite3.connect(self.db_path) as conn:
+            return pd.read_sql_query(query, conn)
 
     def mark_stale_vacancies(self, threshold_days=7):
         with sqlite3.connect(self.db_path) as conn:

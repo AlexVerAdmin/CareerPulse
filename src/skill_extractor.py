@@ -4,7 +4,7 @@ import pandas as pd
 from collections import Counter
 
 class SkillExtractor:
-    def __init__(self, db_path="data/jobs_database.sqlite"):
+    def __init__(self, db_path="data/career_pulse.sqlite"):
         self.db_path = db_path
         self.skills_patterns = {
             'Python': r'python',
@@ -48,10 +48,99 @@ class SkillExtractor:
             'SERVICES', 'SOLUTION', 'MANAGEMENT', 'STRATEGY', 'PROJECT', 'BUSINESS', 'SENIOR', 'JUNIOR',
             'MANAGER', 'EXPERT', 'PROFESSIONAL', 'SUPPORT', 'GLOBAL', 'CENTRIC', 'FLEXIBLE', 'JOIN',
             'WORKING', 'RECRUITING', 'DEVELOPMENT', 'EMPLOYEE', 'OPPORTUNITY', 'RESPONSIBILITY',
-            'ANALYTIC', 'ANALYSIS', 'ANALYST', 'ANALYSTIN', 'ENGINEER', 'DEVELOPER', 'CONSULTANT'
+            'ANALYTIC', 'ANALYSIS', 'ANALYST', 'ANALYSTIN', 'ENGINEER', 'DEVELOPER', 'CONSULTANT',
+            # Web tracking / Junky patterns
+            'GTM', 'UA-', 'GA-', 'COOKIE', 'CONSENT', 'PRIVACY', 'SECURITY', 'LOGOUT', 'BROWSER',
+            'CHROME', 'SAFARI', 'FIREFOX', 'MOBILE', 'DESKTOP', 'TABLET', 'WINDOW', 'DOCUMENT',
+            # Company names / Benefits / False positives
+            'IABG', 'KITA', 'WELLPASS', 'QUALITRAIN', 'JOBCYCLE', 'EGYM', 'MYFITNESS', 'WWW',
+            'BENEFIT', 'PENSION', 'INSURANCE', 'VACATION', 'CANTEEN', 'PARKING', 'BONUS', 'SALARY',
+            'INTERVIEW', 'CAREER', 'ABOUT', 'CONTACT', 'IMPRINT', 'WEBSITE', 'SOCIAL', 'MEDIA',
+            'WHATSAPP', 'TELEGRAM', 'SKYPE', 'LINKEDIN', 'XING', 'FACEBOOK', 'INSTAGRAM',
+            # German Job Posting Headers / Generic Common Words
+            'AUFGABEN', 'DEINE', 'DICH', 'ERWARTET', 'PROFIL', 'THEMEN', 'TECHNOLOGIEN', 'TECHNOLOGY',
+            'VORAUSSETZUNGEN', 'UNSERE', 'ANFORDERUNGEN', 'IHRE', 'UNSER', 'IHRE', 'WIR', 'SIE',
+            'SIND', 'EINE', 'ODER', 'EINES', 'DAS', 'DEM', 'DER', 'DIE', 'DEN', 'VON', 'BEI', 'FÜR',
+            'MIT', 'EINEN', 'EINEM', 'EINER', 'EINE', 'AUF', 'ZUM', 'ZUR', 'SOWIE', 'WIE', 'AB',
+            # German HR boilerplate / Benefits
+            'ACADEMY', 'WEITERBILDUNG', 'WEITERBILDUNGEN', 'ALTSERSVORSORGE', 'ANSTELLUNG', 'VOLLZEIT', 
+            'TEILZEIT', 'JOBBIKE', 'BACHELOR', 'MASTER', 'DIPLOM', 'STUDIUM', 'UNIVERSITÄT', 'HOCHSCHULE',
+            'KARRIERE', 'BEWERBUNG', 'JOBRAD', 'WORKLIFE', 'BALANCE', 'MOBILES', 'ARBEITEN', 'HOMEOFFICE',
+            'FLEXIBEL', 'FLEXIBILITÄT', 'MITEINANDER', 'VERANTWORTUNG', 'ENGAGEMENT', 'LEIDENSCHAFT',
+            'EXPERTISE', 'TEAMS', 'BERATUNG', 'KUNDEN', 'PROJEKTE', 'ERFOLG', 'ZUKUNFT', 'BDE',
+            'VL', 'VERMÖGENSWIRKSAME', 'LEISTUNGEN', 'ALTRSVERSORGUNG', 'PENSION', 'RETIREMENT',
+            'KITA', 'CARE', 'SUPPORT', 'AMAZON', 'GOOGLE', 'MICROSOFT', 'GMBH'
         }
 
+    def _is_garbage(self, s):
+        """Checks if a string looks like web junk, random IDs, URLs, emails or generic contact info."""
+        if not s: return True
+        s_upper = s.upper()
+        s_lower = s.lower()
+        if s_upper in self.blacklist: return True
+
+        # 0. Reject pure numbers, prices, or ranges (e.g. 60.000, 75.000, 1.200, 10-20)
+        # Avoid matching years like 2024 or versions like 3.11 for now, but focus on the thousands
+        if re.match(r'^[\d\s\.,€$£-]+$', s) and len(re.sub(r'[^\d]', '', s)) >= 3:
+            return True
+        
+        # 1. Ignore URLs, domains and emails (e.g. freenet.ag, nils.meissner@...)
+        if re.search(r'\.(de|com|at|org|net|ag|me|io|info|pro|group|eu|uk|ch)$', s_lower):
+            return True
+        if '@' in s_lower or s_lower.startswith('www.') or 'http' in s_lower:
+            return True
+        
+        # 2. Ignore pure digits or common HR slash patterns
+        if '/' in s and len(s) < 30: 
+            # Check if it's like "Themen/Technologien" - if one side is common, skip it
+            parts = s.split('/')
+            for p in parts:
+                p_clean = p.strip().upper()
+                if p_clean in self.blacklist or len(p_clean) < 2 or p_clean.isdigit(): return True
+            # Reject if typical HR slash pattern like Anstellung/Vollzeit
+            hr_keywords = {'ANSTELLUNG', 'VOLLZEIT', 'TEILZEIT', 'BACHELOR', 'MASTER', 'DEREKT', 'BEREICH', 'LEVEL'}
+            if any(p.upper() in hr_keywords for p in parts): return True
+        
+        # 3. Handle names or identifiers in format "first.last" (e.g. nils.meissner, Co.KG)
+        if '.' in s and len(s) < 30:
+            parts = s.split('.')
+            if len(parts) == 2 and all(p.islower() and len(p) > 1 for p in parts):
+                return True
+            # Special case for company legal forms and HR noise
+            if s_upper in ['CO.KG', 'GMBH', 'GMBH.CO', 'KARRIERE', 'BEWERBUNG']: return True
+            if any(p.upper() in self.blacklist for p in parts): return True
+        
+        # 4. Handle 3-letter strings - tighten the "Discovery"
+        if len(s) == 3 and s.isupper():
+            believable_3 = {
+                'API', 'CLI', 'GUI', 'NPM', 'SSH', 'SSL', 'TCP', 'UDP', 'XML', 'DOM', 'SDK',
+                'NLP', 'LLM', 'OCR', 'RPA', 'ERP', 'CRM', 'BI', 'CI', 'CD', 'UI', 'UX',
+                'AWS', 'SQL', 'SAP', 'GCP', 'ETL', 'GIT', 'VPC', 'IAM', 'CDN'
+            }
+            if s_upper not in believable_3:
+                # If no vowels, it's likely a random acronym (BDE, FZP...)
+                vowels = 'AEIOU'
+                if not any(v in s_upper for v in vowels): return True
+                return True # Default to skip unknown 3-letter acronyms to reduce noise
+        
+        # 5. Filter CamelCase that looks like benefits or common German words
+        if any(c.isdigit() for c in s) and any(c.islower() for c in s) and any(c.isupper() for c in s):
+            # Exception for things like "GPT4"
+            if len(s) < 10 and s_upper.startswith('GPT'): return False
+            return True
+            
+        # 6. Check prefix/suffix or generic noise
+        if s.startswith(('.', '/')) or s.endswith(('.', '/')): return True
+        if s_lower in ['whatsapp', 'telegram', 'viber', 'skype', 'linkedin', 'xing', 'facebook']: return True
+
+        # 7. Check if it's a known non-technical word (German common adjectives/nouns)
+        de_noise = {'DYNAMISCH', 'MOTIVIERT', 'ERFAHREN', 'EIGENSTÄNDIG', 'KREATIV', 'OFFEN', 'BUNT'}
+        if s_upper in de_noise: return True
+
+        return False
+
     def extract_from_text(self, text):
+
         """Analyzes a single block of text (title + description) for skills."""
         if not text: return []
         
@@ -68,22 +157,25 @@ class SkillExtractor:
                 found_skills.add(skill)
         
         # 2. Discovery: Поиск неизвестных технических терминов
-        candidates = re.findall(r'\b[A-Z]{3,}\b|\b[A-Z][a-z]+[A-Z][A-Za-z0-9]+\b|\b[A-Za-z]+[./][A-Za-z]{2,}\b', text)
+        # Focus on CamelCase, acronyms 3-12, or terms with dots/slashes (letters only)
+        candidates = re.findall(r'\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b|\b[A-Z]{3,12}\b|\b[A-Za-z]{2,}[./][A-Za-z]{2,}\b', text)
         
         def normalize_for_check(s):
             return re.sub(r'[^a-z0-9]', '', s.lower())
 
         for cond in candidates:
-            cond_clean = cond.strip('.,/()')
+            cond_clean = cond.strip('.,/() -')
             if len(cond_clean) < 2: continue
             if cond_clean.upper() in self.blacklist: continue
+            if self._is_garbage(cond_clean): continue
             
             # Normalization check to avoid "Power BI" vs "PowerBI"
             cond_norm = normalize_for_check(cond_clean)
             is_known = False
             for known in found_skills:
                 known_norm = normalize_for_check(known)
-                if cond_norm == known_norm or cond_norm in known_norm or known_norm in cond_norm:
+                # This check is slightly too permissive but helps unify terms
+                if cond_norm == known_norm or cond_norm in known_norm:
                     is_known = True
                     break
             

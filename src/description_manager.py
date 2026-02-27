@@ -7,47 +7,28 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 class DescriptionManager:
-    def __init__(self, db_path="data/jobs_database.sqlite"):
+    def __init__(self, db_path="data/career_pulse.sqlite"):
         self.db_path = db_path
         self.user_agents = [
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Edg/125.0.0.0",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
         ]
 
     def get_headers(self, url=None):
         ua = random.choice(self.user_agents)
         headers = {
             "User-Agent": ua,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
             "Accept-Encoding": "gzip, deflate, br",
-            "DNT": "1",
-            "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "Sec-Ch-Ua": '"Google Chrome";v="125", "Chromium";v="125", "Not.A/Brand";v="24"',
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Ch-Ua-Platform": '"Windows"',
-            "Pragma": "no-cache",
-            "Cache-Control": "no-cache"
+            "Referer": "https://www.google.com/",
+            "Connection": "keep-alive"
         }
-        if url:
-             domain = url.split('/')[2] if '//' in url else url
-             if 'stepstone' in url:
-                 # Stepstone is VERY sensitive. Using a "neutral" referer or no referer.
-                 headers["Referer"] = "https://www.google.com/"
-                 headers["Sec-Fetch-Site"] = "cross-site"
-             else:
-                 headers["Referer"] = f"https://{domain}/"
         return headers
 
     def get_pending_vacancies(self, limit=100):
-        # Ищем вакансии, где описание слишком короткое (< 600 символов) 
-        # или совпадает с заголовком (что часто бывает у агрегаторов)
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute('''
@@ -62,10 +43,6 @@ class DescriptionManager:
         return rows
 
     def scrape_json_ld(self, html):
-        """
-        Универсальный помощник для извлечения данных из JSON-LD.
-        Возвращает словарь с найденными полями.
-        """
         results = {"description": None, "salary_min": None, "salary_max": None}
         try:
             soup = BeautifulSoup(html, 'html.parser')
@@ -77,364 +54,440 @@ class DescriptionManager:
                     items = data if isinstance(data, list) else [data]
                     for item in items:
                         if isinstance(item, dict) and item.get('@type') == 'JobPosting':
-                            # 1. Описание
                             if 'description' in item:
-                                content_html = item['description']
+                                content_html = str(item['description'])
+                                try:
+                                    if 'Ã' in content_html or 'Â' in content_html:
+                                        content_html = content_html.encode('latin1').decode('utf-8')
+                                except: pass
                                 clean_soup = BeautifulSoup(content_html, 'html.parser')
                                 results["description"] = clean_soup.get_text(" ", strip=True)
-                            
-                            # 2. Зарплата (baseSalary)
                             salary = item.get('baseSalary')
                             if isinstance(salary, dict):
                                 value = salary.get('value')
                                 if isinstance(value, dict):
                                     results["salary_min"] = value.get('minValue') or value.get('value')
                                     results["salary_max"] = value.get('maxValue') or value.get('value')
-                            
-                            # Если нашли главные данные, можно выходить (обычно JobPosting один на странице)
-                            if results["description"]:
-                                return results
-                except:
-                    continue
-        except:
-            pass
+                            if results["description"]: return results
+                except: continue
+        except: pass
         return results if results["description"] else None
 
-    def extract_salary_from_text(self, text):
-        """
-        Regex-based fallback for extracting salary from raw text.
-        Supports patterns like '30.000 € - 45.000 €', '50000 EUR/Jahr', etc.
-        """
-        if not text: return None, None
-        
-        # Normalize text: remove non-breaking spaces and common noise
-        text = text.replace('\u00a0', ' ').replace('&nbsp;', ' ')
-        
-        # Regex for German/European salary formats
-        # Matches: 30.000, 30 000, 30000 followed by symbol or code
-        salary_pattern = r'(\d{2}[.,\s]?\d{3})\s?(?:€|EUR|Euro)'
-        
-        matches = re.findall(salary_pattern, text)
-        if not matches:
-             return None, None
-             
-        def clean_num(s):
-            return float(re.sub(r'[.,\s]', '', s))
-            
-        try:
-            nums = sorted([clean_num(m) for m in matches])
-            if len(nums) >= 2:
-                # If we have multiple numbers, assume the first 2 are min/max
-                # Check if they are actually in the "salary range" (e.g. > 15000 but < 300000)
-                valid_nums = [n for n in nums if 15000 < n < 300000]
-                if len(valid_nums) >= 2:
-                    return valid_nums[0], valid_nums[-1]
-                elif len(valid_nums) == 1:
-                    return valid_nums[0], None
-            elif len(nums) == 1:
-                val = nums[0]
-                if 15000 < val < 300000:
-                    return val, None
-        except:
-            pass
-            
-        return None, None
-
     def scrape_stepstone(self, html):
-        """
-        Извлекает данные вакансии с сайта StepStone.
-        """
-        # 1. Сначала пробуем JSON-LD (самый надежный способ)
         data = self.scrape_json_ld(html)
-        if data: return data
-
-        # 2. Fallback: Современные и старые CSS селекторы
+        if not data: data = {"description": None, "salary_min": None, "salary_max": None, "company": None, "location": None, "title": None}
+        
         try:
              soup = BeautifulSoup(html, 'html.parser')
-             # Разные варианты контейнеров StepStone
-             content = soup.find('div', {'data-testid': 'job-description'}) or \
-                       soup.find('div', class_=lambda x: x and 'JobDescription' in x) or \
-                       soup.find('div', class_='js-app-ld-ContentBlock') or \
-                       soup.find('div', class_=re.compile(r'job-description-content|jobDescription'))
              
-             if content:
-                 # Clear redundant elements inside description if any
-                 for noise in content.find_all(['button', 'script', 'style']):
-                     noise.decompose()
-                 return {"description": content.get_text(" ", strip=True), "salary_min": None, "salary_max": None}
-             
-             # Last try: if "JobPosting" type is missing but text is there
-             all_text = soup.get_text(" ", strip=True)
-             if "Zusammenfassung" in all_text and "Profil" in all_text:
-                 # This looks like a valid job page text
-                 return {"description": all_text, "salary_min": None, "salary_max": None}
+             # Extract better title
+             title_elem = soup.find('h1', {'data-testid': 'job-title'}) or soup.find('h1')
+             if title_elem: data['title'] = title_elem.get_text(strip=True)
 
-        except:
-            pass
+             # Extract company
+             company_elem = soup.find('a', {'data-testid': 'job-details-company-name'}) or \
+                            soup.find('div', {'data-testid': 'job-details-company-name'}) or \
+                            soup.find('div', class_='at-listing-nav-company-name-link') or \
+                            soup.find('span', class_=re.compile(r'companyName|Company')) or \
+                            soup.find('meta', property='og:description')
+             
+             if company_elem: 
+                 if company_elem.name == 'meta':
+                     # Description often starts with "Company name is hiring..."
+                     content = company_elem.get('content', '')
+                     match = re.search(r'^([^.]+)\s+is\s+hiring', content, re.I)
+                     if match: c_text = match.group(1)
+                     else: c_text = None
+                 else:
+                     c_text = company_elem.get_text(strip=True)
+                 
+                 if c_text and c_text.lower() not in ["stepstone", "security check", "captcha"]:
+                     data['company'] = c_text
+
+             # Extract location
+             loc_elem = soup.find('div', {'data-testid': 'job-details-location'}) or \
+                        soup.find('span', {'data-test': 'job-details-location'}) or \
+                        soup.find('span', class_=re.compile(r'location|Address|Ort', re.I)) or \
+                        soup.find('meta', property='business:contact_data:locality')
+             
+             if loc_elem: 
+                 if loc_elem.name == 'meta':
+                     data['location'] = loc_elem.get('content')
+                 else:
+                     data['location'] = loc_elem.get_text(strip=True)
+
+             # Try to find estimated salary if not in JSON-LD
+             if not data.get('salary_min'):
+                 # Modern StepStone selectors for salary planner / estimates
+                 salary_block = soup.find('div', {'data-testid': 'salary-planner-container'}) or \
+                                soup.find('div', {'data-test': 'job-details-salary'}) or \
+                                soup.find('div', class_=re.compile(r'salary-planner|SalaryPlanner')) or \
+                                soup.find('div', {'data-testid': 'salary-bracket'})
+                 
+                 if salary_block:
+                     text_with_salary = salary_block.get_text(" ", strip=True)
+                     # Find numbers like 55.000 or 55 000
+                     # Improved regex to avoid IDs: must have € or be in range
+                     nums = re.findall(r'(\d{1,3}[\.\s]?\d{3})', text_with_salary)
+                     if nums:
+                         clean_nums = [float(n.replace('.', '').replace(' ', '')) for n in nums]
+                         # Filter common IDs-like numbers (must be > 2000 and < 300000)
+                         clean_nums = [n for n in clean_nums if 2000 <= n <= 300000]
+                         if clean_nums:
+                             s_min, s_max = min(clean_nums), max(clean_nums)
+                             # Only accept if they are reasonably close (not a postcode vs a salary)
+                             if s_max / s_min < 2.5:
+                                 prefix = f"Estimated StepStone Salary: {int(s_min)} - {int(s_max)}\n\n"
+                                 if data['description']:
+                                     data['description'] = prefix + data['description']
+                                 else:
+                                     data['description'] = prefix
+                                 data['salary_min'] = s_min
+                                 data['salary_max'] = s_max
+
+             if not data.get('description') or len(data['description']) < 100:
+                 content = soup.find('div', {'data-testid': 'job-description'}) or \
+                           soup.find('div', class_=lambda x: x and 'JobDescription' in x) or \
+                           soup.find('div', class_='js-app-ld-ContentBlock') or \
+                           soup.find('div', class_=re.compile(r'job-description-content|jobDescription'))
+                 if content:
+                     for noise in content.find_all(['button', 'script', 'style']): noise.decompose()
+                     desc_text = content.get_text(" ", strip=True)
+                     if data.get('description') and "Estimated" in data['description']:
+                         data['description'] += desc_text
+                     else:
+                         data['description'] = desc_text
+             
+             return data if data.get('description') else None
+        except Exception as e: 
+            from utils.logger import logger
+            logger.log(f"Stepstone detail parse error: {e}", "ERROR")
         return None
 
     def scrape_adzuna_redirect(self, url):
         try:
             session = requests.Session()
-            # If StepStone, prime the session by hitting the homepage first to get cookies
-            if 'stepstone' in url:
-                try:
-                    domain = "https://www.stepstone.de" if ".de" in url else "https://www.stepstone.at"
-                    session.get(domain, headers=self.get_headers(domain), timeout=5)
-                    time.sleep(0.5)
-                except:
-                    pass
-
-            session.headers.update(self.get_headers(url))
-            res = session.get(url, timeout=15, allow_redirects=True)
-            
-            # If 403, try again with a delay and a different context
-            if res.status_code == 403:
-                time.sleep(1.5 + random.random())
-                headers = self.get_headers(url)
-                # Try masquerading as a mobile device for StepStone
+            h = self.get_headers(url)
+            res = session.get(url, headers=h, timeout=15, allow_redirects=True)
+            if res.status_code == 403 or (res.status_code == 200 and len(res.text) < 5000):
+                time.sleep(2.0)
                 if 'stepstone' in url:
-                    headers["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-                    headers["Sec-Ch-Ua-Mobile"] = "?1"
-                    headers["Sec-Ch-Ua-Platform"] = '"iOS"'
-                    
-                res = session.get(url, headers=headers, timeout=15, allow_redirects=True)
-
-            if res.status_code == 403:
-                # One last "Desperation" try: use a very simple browser header
-                time.sleep(1.0)
-                headers = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" }
-                res = session.get(url, headers=headers, timeout=15, allow_redirects=True)
-
-            # --- EXPERIMENTAL StepStone 403 Bypass: try simplified URL if ID exists ---
-            if res.status_code == 403 and 'stepstone' in url:
-                # Extract ID from urls like ...--some-title--12345-inline.html
-                # Match a sequence of digits before '.html' or '-inline'
-                match = re.search(r'--(\d+)(?:-inline)?\.html', url)
-                if match:
-                    job_id = match.group(1)
-                    domain = "www.stepstone.de" if "stepstone.de" in url else "www.stepstone.at"
-                    alt_url = f"https://{domain}/stellenangebote--{job_id}.html"
-                    # Try a fresh request to the normalized URL
+                    match = re.search(r'--(\d+)(?:-inline)?\.html', url)
+                    if match:
+                        job_id = match.group(1)
+                        domain = "www.stepstone.de" if "stepstone.de" in url else "www.stepstone.at"
+                        alt_url = f"https://{domain}/stellenangebote--{job_id}.html"
+                        res = session.get(alt_url, headers=self.get_headers(alt_url), timeout=15)
+                if res.status_code == 403:
                     time.sleep(1.0)
-                    res = session.get(alt_url, headers=self.get_headers(alt_url), timeout=15, allow_redirects=True)
-            # --------------------------------------------------------------------------
-
-            if res.status_code == 403:
-                return res.url, "ERR_403"
-            if res.status_code == 404:
-                return res.url, "ERR_404"
-            
-            # Проверка на капчу в тексте
-            text_lc = res.text.lower()
-            if "captcha" in text_lc or "blocked" in text_lc or "suspicious activity" in text_lc or "access denied" in text_lc:
-                return res.url, "ERR_403"
-                
+                    h_mobile = self.get_headers(url)
+                    h_mobile["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+                    res = session.get(url, headers=h_mobile, timeout=15)
+            if res.status_code == 403: return res.url, "ERR_403"
             return res.url, res.text
-        except Exception:
-            return url, None
+        except: return url, None
 
     def update_vacancy_fields(self, signature, data):
-        """
-        Обновляет описание и зарплату в базе, только если новые данные "лучше".
-        """
         desc = data.get('description')
-        s_min = data.get('salary_min')
-        s_max = data.get('salary_max')
-
-        if not desc or len(desc) < 300:
-            return False
-            
-        # Защита от мусора (страниц блокировки, капчи, списков стран)
-        garbage_markers = [
-            "verdächtiges Verhalten", "suspicious behavior", "captcha",
-            "bitte das richtige land auswählen", "choose the correct country",
-            "united kingdom australia österreich", "systeme haben ungewöhnliches verhalten"
-        ]
-        if any(marker in desc.lower() for marker in garbage_markers):
-            return False
-
+        if not desc or len(desc) < 300: return False
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        
-        # Обновляем описание, если оно длиннее текущего
-        cursor.execute('''
-            UPDATE vacancies SET 
-                description = CASE 
-                    WHEN length(?) > length(description) THEN ? 
-                    ELSE description 
-                END,
-                salary_min = COALESCE(salary_min, ?),
-                salary_max = COALESCE(salary_max, ?)
-            WHERE signature = ?
-        ''', (desc, desc, s_min, s_max, signature))
-        
-        updated = cursor.rowcount > 0
+        cursor.execute("UPDATE vacancies SET description = ? WHERE signature = ?", (desc, signature))
         conn.commit()
         conn.close()
-        return updated
+        return True
 
     def scrape_xing(self, html):
-        # 1. Пробуем JSON-LD
         data = self.scrape_json_ld(html)
-        if data: return data
-
-        # 2. Fallback: Селекторы
-        soup = BeautifulSoup(html, 'html.parser')
-        content = soup.find('div', class_=re.compile(r'job-description|description'))
-        if not content:
-            content = soup.find('main')
+        if not data: data = {"description": None, "salary_min": None, "salary_max": None, "company": None, "location": None, "title": None}
         
-        if content:
-            return {"description": content.get_text(" ", strip=True), "salary_min": None, "salary_max": None}
+        soup = BeautifulSoup(html, 'html.parser')
+        
+        # Meta info
+        if not data.get('company'):
+            comp_elem = soup.find('div', {'data-testid': 'hiring-organization-name'}) or \
+                        soup.find('span', {'data-testid': 'hiring-organization-name'})
+            if comp_elem: data['company'] = comp_elem.get_text(strip=True)
+            
+        if not data.get('location'):
+            loc_elem = soup.find('div', {'data-testid': 'job-location'}) or \
+                       soup.find('span', {'data-testid': 'job-location'})
+            if loc_elem: data['location'] = loc_elem.get_text(strip=True)
+
+        if data: 
+            # Check if salary is missing in JSON-LD but present in HTML
+            if not data.get('salary_min'):
+                soup = BeautifulSoup(html, 'html.parser')
+                salary_card = soup.find('div', {'data-testid': 'job-details-salary-card'})
+                if salary_card:
+                    # Look for all numbers like 50.000 in the salary card
+                    nums = re.findall(r'(\d{1,3}[\.\s]?\d{3})', salary_card.get_text())
+                    if nums:
+                        clean_nums = [float(n.replace('.', '').replace(' ', '')) for n in nums]
+                        s_min, s_max = min(clean_nums), max(clean_nums)
+                        data['description'] = f"Estimated Salary: {int(s_min)} - {int(s_max)}\n\n" + data['description']
+            return data
+            
+        try:
+             soup = BeautifulSoup(html, 'html.parser')
+             content = soup.find('div', id='job-description') or soup.find('div', class_=re.compile(r'job-description|JobDescription'))
+             
+             salary_info = ""
+             salary_card = soup.find('div', {'data-testid': 'job-details-salary-card'})
+             if salary_card:
+                 nums = re.findall(r'(\d{1,3}[\.\s]?\d{3})', salary_card.get_text())
+                 if nums:
+                     clean_nums = [float(n.replace('.', '').replace(' ', '')) for n in nums]
+                     salary_info = f"Estimated Salary: {int(min(clean_nums))} - {int(max(clean_nums))}\n\n"
+
+             if content:
+                 desc = content.get_text(" ", strip=True)
+                 try:
+                    if 'Ã' in desc: desc = desc.encode('latin1').decode('utf-8')
+                 except: pass
+                 return {"description": salary_info + desc, "salary_min": None, "salary_max": None}
+             elif salary_info:
+                 return {"description": salary_info, "salary_min": None, "salary_max": None}
+        except: pass
         return None
 
     def scrape_arbeitsagentur(self, html):
         """
-        Извлекает описание с сайта Arbeitsagentur (обычно через JSON-LD).
+        Extract description from Arbeitsagentur site (usually via JSON-LD or specific div).
         """
-        return self.scrape_json_ld(html)
-
-    def _process_one(self, row):
-        sig, url, source, title = row
+        data = self.scrape_json_ld(html)
+        if data: return data
         try:
-            # Рандомная пауза перед запросом, чтобы не "долбить" сервер
-            time.sleep(random.uniform(0.5, 2.5))
-            final_url, html = self.scrape_adzuna_redirect(url)
-            
-            if html == "ERR_403": return "403_forbidden"
-            if html == "ERR_404": return "404_not_found"
-            if not html: return "connection_error"
-            
-            data = None
-            if 'stepstone.de' in final_url:
-                data = self.scrape_stepstone(html)
-            elif 'xing.com' in final_url:
-                data = self.scrape_xing(html)
-            elif 'arbeitsagentur.de' in final_url:
-                data = self.scrape_arbeitsagentur(html)
-            else:
-                data = self.scrape_json_ld(html)
-                if not data:
-                    soup = BeautifulSoup(html, 'html.parser')
-                    for tag in ['script', 'style', 'nav', 'footer', 'header', 'aside']:
-                        for match in soup.find_all(tag): match.decompose()
-                    paragraphs = soup.find_all(['p', 'div', 'li'])
-                    text_blocks = [p.get_text(" ", strip=True) for p in paragraphs if len(p.get_text()) > 100]
-                    desc = "\n".join(text_blocks)
-                    if desc:
-                        data = {"description": desc, "salary_min": None, "salary_max": None}
-            
-            if not data or not data.get('description'):
-                # Добавим в лог домен, который не смогли распарсить (информативно)
-                domain = final_url.split('/')[2] if '//' in final_url else final_url
-                # return f"parsing_failed_{domain}" 
-                return "parsing_failed"
-                
-            if len(data['description']) < 500:
-                return "too_short"
-
-            if self.update_vacancy_fields(sig, data):
-                return "ok"
-            
-            return "ok_no_change" # Описание уже было длинным
-        except Exception as e:
-            return f"error_{type(e).__name__}"
-
-    def run_parallel(self, limit=50, max_workers=5):
-        pending = self.get_pending_vacancies(limit)
-        total_pending = len(pending)
-        print(f"[Desc] Обработка {total_pending} вакансий в {max_workers} потоках...")
-        
-        stats = {
-            "ok": 0, "ok_no_change": 0, "403_forbidden": 0, "404_not_found": 0, 
-            "parsing_failed": 0, "too_short": 0, "connection_error": 0
-        }
-        
-        last_reported = 0
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_url = {executor.submit(self._process_one, row): row for row in pending}
-            for future in as_completed(future_to_url):
-                res = future.result()
-                if res in stats:
-                    stats[res] += 1
-                elif str(res).startswith("error"):
-                    stats["error"] = stats.get("error", 0) + 1
-                else:
-                    stats["other"] = stats.get("other", 0) + 1
-                
-                # Печатаем прогресс каждые 50 штук
-                processed = sum(stats.values())
-                current_milestone = (processed // 50) * 50
-                if current_milestone > last_reported:
-                    print(f"  [Progress] Обработано: {processed}/{total_pending}...")
-                    last_reported = current_milestone
-        
-        print("\n[Desc] Завершено. Результаты:")
-        print(f"  [+] Успешно обновлено: {stats['ok']}")
-        if stats['ok_no_change'] > 0: print(f"  [~] Уже актуально: {stats['ok_no_change']}")
-        if stats['403_forbidden'] > 0: print(f"  [!] Заблокировано (403): {stats['403_forbidden']}")
-        if stats['404_not_found'] > 0: print(f"  [!] Не найдено (404): {stats['404_not_found']}")
-        if stats['too_short'] > 0: print(f"  [-] Слишком короткие: {stats['too_short']}")
-        if stats['parsing_failed'] > 0: print(f"  [-] Не удалось извлечь: {stats['parsing_failed']}")
-        if stats['connection_error'] > 0: print(f"  [?] Ошибка сети: {stats['connection_error']}")
-        if stats.get('error', 0) > 0: print(f"  [!] Ошибок скрипта: {stats['error']}")
-        
-        return stats['ok']
+            soup = BeautifulSoup(html, 'html.parser')
+            # Look for content in specific IDs
+            content = soup.find(id='ba-job-detail-description') or \
+                      soup.find('div', class_=re.compile(r'job-detail-description|job-description')) or \
+                      soup.find('main')
+            if content:
+                for noise in content.find_all(['button', 'script', 'style']): noise.decompose()
+                return {"description": content.get_text(" ", strip=True), "salary_min": None, "salary_max": None}
+        except: pass
+        return None
 
     def fetch_description(self, url):
-        """Used by GUI to fetch description for a single URL."""
         try:
             final_url, html = self.scrape_adzuna_redirect(url)
-            if not html or html in ["ERR_403", "ERR_404"]:
-                return f"ERROR_CODE: {html}\nURL: {url}\nFinal URL: {final_url if final_url else 'N/A'}\nStatus: Access Denied or Not Found."
-            
+            if html in ["ERR_403", "ERR_404"] or not html: return f"ERROR: {html}"
             data = None
-            if 'stepstone.de' in final_url:
-                data = self.scrape_stepstone(html)
-            elif 'xing.com' in final_url:
-                data = self.scrape_xing(html)
-            elif 'arbeitsagentur.de' in final_url:
-                data = self.scrape_arbeitsagentur(html)
-            else:
-                # Universal fallback for any other site
-                soup = BeautifulSoup(html, 'html.parser')
+            if 'stepstone' in final_url: data = self.scrape_stepstone(html)
+            elif 'xing' in final_url: data = self.scrape_xing(html)
+            elif 'arbeitsagentur' in final_url: data = self.scrape_arbeitsagentur(html)
+            else: data = self.scrape_json_ld(html)
+            return data["description"] if data and "description" in data else "Extraction failed."
+        except Exception as e: return str(e)
+
+    def parse_header_block(self, text):
+        """
+        Parses a block of text (copied from a job header) to extract multiple fields at once.
+        Returns a dict with found fields.
+        """
+        if not text: return {}
+        lines = [line.strip() for line in text.split('\n') if line.strip()]
+        if not lines: return {}
+        
+        results = {
+            "title": None,
+            "company": None,
+            "location": None,
+            "salary_min": None,
+            "salary_max": None
+        }
+        
+        # 1. Extract Salary from the whole block
+        s_min, s_max = self.extract_salary_from_text(text)
+        results["salary_min"] = s_min
+        results["salary_max"] = s_max
+        
+        # 2. Heuristics for Company (GmbH, AG, Inc, etc)
+        company_suffixes = r'\b(?:GmbH|AG|KGaA|OHG|PartnerMBB|GbR|Co\.?\s?KG|Inc|Ltd|Limited|Corp|Corporation|SE|Group|Solutions|Technologies|Systems|Consulting|IABG)\b'
+        
+        # 3. Heuristics for Location (PLZ 5 digits or common city patterns)
+        # German PLZ: 5 digits.
+        plz_pattern = r'\b\d{5}\b'
+        
+        cities = ["Berlin", "München", "Hamburg", "Köln", "Frankfurt", "Stuttgart", "Düsseldorf", "Leipzig", "Bremen", "Essen", "Dortmund", "Hannover", "Nürnberg", "Ottobrunn", "Unterschleißheim", "Garching", "Ismaning", "Putzbrunn", "Taufkirchen", "Germering", "Wien", "Graz", "Linz", "Salzburg", "Innsbruck", "Zürich", "Bern", "Basel"]
+        
+        remaining_lines = []
+        for i, line in enumerate(lines[:8]): # Check first 8 non-empty lines
+            # Clean special characters that can confuse salary detection
+            clean_line = line.replace('\u20AC', '€').replace(',', '')
+            
+            # If line matches salary range we already found, skip it for title/company
+            if results["salary_min"] and str(int(results["salary_min"])) in clean_line:
+                continue
+            
+            # Match Company
+            is_company = not results["company"] and re.search(company_suffixes, line, re.I)
+            if is_company:
+                results["company"] = line
+                # Only skip if it's NOT the first line (first line usually contains Title too)
+                if i > 0: continue
+            
+            # Match Location
+            is_location = not results["location"] and (re.search(plz_pattern, line) or any(c in line for c in cities))
+            if is_location:
+                results["location"] = line
+                # Only skip if it's NOT the first line or it's clearly a dedicated location line (short)
+                if i > 0 or len(line) < 25: continue
+            
+            remaining_lines.append(line)
+            
+        # 4. Title is usually the first line that isn't company or location
+        if remaining_lines:
+            # If we didn't find company, but the second line looks like one (e.g. capitalized name)
+            # and the first line is clearly a job title.
+            # But let's be simple: First remaining line is Title.
+            results["title"] = remaining_lines[0]
+            
+            # If we STILL didn't find company, maybe it's the 2nd line
+            if not results["company"] and len(remaining_lines) > 1:
+                results["company"] = remaining_lines[1]
                 
-                # Try to find JSON-LD first even on unknown sites
-                data = self.scrape_json_ld(html)
-                if not data:
-                    # Clean the soup from noise
-                    for tag in ['script', 'style', 'nav', 'footer', 'header', 'aside', 'form', 'button', 'svg']:
-                        for match in soup.find_all(tag): 
-                            match.decompose()
-                    
-                    # Look for the largest text container
-                    potential_containers = soup.find_all(['div', 'article', 'section', 'main'])
-                    best_content = ""
-                    for cont in potential_containers:
-                        text = cont.get_text(" ", strip=True)
-                        if len(text) > len(best_content):
-                            best_content = text
-                    
-                    if len(best_content) > 200:
-                        data = {"description": best_content}
-
-            if data and data.get('description'):
-                return data['description']
+        # Clean up location from zip codes for the UI
+        if results["location"]:
+            results["location"] = re.sub(r'^\d{5}\s+', '', results["location"]).strip()
             
-            # Last resort: just give me anything with text
-            # Ensure soup is available even if we took a specific path above
-            if 'soup' not in locals():
-                soup = BeautifulSoup(html, 'html.parser')
+        return results
 
-            raw_text = soup.get_text(" ", strip=True)
-            if len(raw_text) > 200:
-                return raw_text
+    def extract_salary_from_text(self, text):
+        """
+        Regex-based salary extraction for German/English postings.
+        Supports annual (50k+), monthly (2k-8k), and hourly (15-50) ranges.
+        Returns (min_salary, max_salary) or (None, None).
+        """
+        if not text: return None, None
+        
+        # Pre-clean text: handle common mojibake and non-breaking spaces
+        text = text.replace('\xa0', ' ').replace('\u2013', '-').replace('\u2014', '-').replace('\u2012', '-')
+        
+        # Keywords that indicate a salary block to reduce false positives from IDs/Postcodes
+        salary_markers = r'gehalt|salary|vergütung|verdienst|bezahlung|pay|lohn|brutto|gross|€|eur|euro|compensation'
+        
+        # 1. Range matching. 
+        # Improved to handle currency symbols/k inside the range and between numbers.
+        # Captures: "57000 - 77000", "57.000 € - 77.000 €", "60k - 80k", etc.
+        # UPDATED: Support for currency before or after the numbers and comma as thousand separator
+        num_part = r'(?:\b\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d{2})?\b|[1-9]\d{1,2}\s?k\b)'
+        sep_part = r'\s{0,5}(?:-|\u2013|\u2014|bis|to|und|/|–|—|—)\s{0,5}'
+        curr_part = r'(?:€|EUR|USD|[$£]|k)'
+        
+        # Range matching with symbols before or after numbers (e.g. €39,000 - €44,000)
+        range_pattern = re.compile(rf'(?:{curr_part}\s?)?({num_part})\s?{curr_part}?{sep_part}(?:{curr_part}\s?)?({num_part})\s?{curr_part}?', re.I)
+        
+        matches_with_pos = []
+        for m in range_pattern.finditer(text):
+            matches_with_pos.append({
+                'range': (m.group(1), m.group(2)),
+                'start': m.start(),
+                'end': m.end()
+            })
+        
+        candidates = []
+        for m_obj in matches_with_pos:
+            try:
+                m = m_obj['range']
+                def clean_num(s):
+                    s = s.lower().strip()
+                    if 'k' in s:
+                        s = s.replace('k', '000')
+                    s = s.replace(' ', '').replace('.', '').replace(',', '.')
+                    # Handle case like "60.000" (German dot as thousand separator)
+                    if '.' in s and len(s.split('.')[-1]) == 3: 
+                        s = s.replace('.', '')
+                    # If after cleaning we have multiple dots (e.g. from float conversion), keep only first
+                    if s.count('.') > 1:
+                        parts = s.split('.')
+                        s = parts[0] + '.' + "".join(parts[1:])
+                    return float(re.sub(r'[^\d.]', '', s))
+
+                val1 = clean_num(m[0])
+                val2 = clean_num(m[1])
+                if val1 > val2: val1, val2 = val2, val1
+
+                # Validation: must be in realistic range for Salary
+                is_hourly = 10 <= val1 <= 150 and 10 <= val2 <= 150
+                is_monthly = 1500 <= val1 <= 15000 and 1500 <= val2 <= 15000
+                is_annual = 15000 <= val1 <= 300000 and 15000 <= val2 <= 300000
+
+                if not (is_hourly or is_monthly or is_annual):
+                    continue
+                
+                # Check ratio: salaries usually have a spread < 2.5x (rejects IDs/Postcodes mixed with salaries)
+                if val2 / val1 > 2.5:
+                    continue
+
+                # Scoring based on context
+                context_before = text[max(0, m_obj['start']-40):m_obj['start']].lower()
+                context_after = text[m_obj['end']:m_obj['end']+40].lower()
+                
+                score = 0
+                if re.search(salary_markers, context_before) or re.search(salary_markers, context_after):
+                    score += 30
+                if '€' in context_before or '€' in context_after or '€' in text[m_obj['start']:m_obj['end']]:
+                    score += 20
+                
+                candidates.append(((val1, val2, is_hourly, is_monthly, is_annual), score))
+            except: continue
             
-            return f"Could not extract description content. (HTML Length: {len(html)})"
-        except Exception as e:
-            return f"Error: {e}"
+        if candidates:
+            # Pick best score
+            best = max(candidates, key=lambda x: x[1])
+            v = best[0]
+            if v[2]: return v[0] * 1700, v[1] * 1700
+            if v[3]: return v[0] * 12, v[1] * 12
+            return v[0], v[1]
+            
+        # 2. Single value matching (fallback)
+        # Capture numbers with currency symbols before/after or certain keywords
+        single_val_patterns = [
+            re.compile(rf'(?:ab|bis|bis\szu|around|salary|gehalt|vergütung|от|до|ca\.|approx\.|{curr_part})\s?({num_part})', re.I),
+            re.compile(rf'({num_part})\s?(?:€|EUR|EURO|USD|[$£]|k)', re.I)
+        ]
+        
+        for pattern in single_val_patterns:
+            matches = pattern.finditer(text)
+            for m in matches:
+                try:
+                    val_raw = m.group(1).lower().replace('k', '000')
+                    # Remove all non-digit characters
+                    val_raw = re.sub(r'[^\d.,]', '', val_raw)
+                    
+                    def clean_single(s):
+                        s = s.replace(',', '.')
+                        if '.' in s and len(s.split('.')[-1]) == 3:
+                            s = s.replace('.', '')
+                        return float(re.sub(r'[^\d.]', '', s))
+
+                    val = clean_single(val_raw)
+                    
+                    if 15000 <= val <= 300000:
+                        return val, val
+                    if 1500 <= val < 15000:
+                        return val * 12, val * 12
+                    if 10 <= val <= 250: # Hourly
+                        return val * 1700, val * 1700
+                except: continue
+        
+        # 3. Last resort fallback: look for any large numbers if everything else failed
+        raw_nums = re.findall(r'\b\d{1,3}(?:[.,]\d{3})+\b', text)
+        if raw_nums:
+            try:
+                vals = []
+                for rn in raw_nums:
+                    v = float(rn.replace(',', '').replace('.', ''))
+                    if 15000 <= v <= 200000: vals.append(v)
+                if vals:
+                    return min(vals), max(vals)
+            except: pass
+            
+        return None, None
+
 
 if __name__ == "__main__":
-    manager = DescriptionManager()
-    manager.run_parallel(limit=20, max_workers=5)
+
+    m = DescriptionManager()

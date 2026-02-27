@@ -34,48 +34,139 @@ class DashboardTab(ctk.CTkFrame):
 
         # Visualizations placeholders
         self.canvases = []
-        self.refresh_data()
+        self.stats_labels = []
+        self._stale = True # Flag to avoid redundant expensive redraws
+        
+        # Summary area
+        self.summary_frame = ctk.CTkFrame(self.scroll_container, fg_color="transparent")
+        self.summary_frame.grid(row=0, column=0, columnspan=2, padx=10, pady=10, sticky="ew")
 
-    def refresh_data(self):
-        """Redraws all charts with the latest data filtered by active profile."""
+    def refresh_data(self, force=False):
+        """Redraws all charts with the latest data. Skips if not stale unless forced."""
+        if not self._stale and not force:
+            return
+
         for canvas in self.canvases:
-            canvas.get_tk_widget().destroy()
+            try: canvas.get_tk_widget().destroy()
+            except: pass
         self.canvases = []
+        
+        for lbl in self.stats_labels:
+            lbl.destroy()
+        self.stats_labels = []
 
         try:
-            profile_id = self.config_manager.get_active_profile_id()
-            df = self.db_manager.get_vacancies(profile_id=profile_id)
+            # We take all data joined with profile names for comparative stats
+            df = self.db_manager.get_vacancies_with_profiles()
             
             if df.empty:
                 self.show_no_data()
                 return
 
-            # Plotting logic remains same but uses filtered df
-            self.plot_status_funnel(df, row=0, col=0)
-            self.plot_top_skills(df, row=0, col=1)
-            self.plot_salaries(df, row=1, col=0)
-            self.plot_sources(df, row=1, col=1)
+            # Overall Stats Cards
+            self.draw_overall_stats(df)
+
+            # Chart Grid Management
+            current_row = 1
+            
+            # Row 1: Funnel and Skills
+            self.plot_status_funnel(df, row=current_row, col=0)
+            self.plot_top_skills(df, row=current_row, col=1)
+            current_row += 1
+
+            # Row 2: Platforms and Cities
+            self.plot_sources(df, row=current_row, col=0)
+            self.plot_jobs_by_city(df, row=current_row, col=1)
+            current_row += 1
+            
+            # Row 3: Salary Comparative Charts (Conditional)
+            # Find how many profiles have salary data
+            sal_df = df[(df['salary_min'] > 0) | (df['salary_max'] > 0)]
+            unique_profiles_with_salary = sal_df['profile_name'].nunique() if not sal_df.empty else 0
+
+            show_role_salary = unique_profiles_with_salary > 1
+            
+            if show_role_salary:
+                self.plot_salary_by_role(df, row=current_row, col=0)
+                self.plot_salary_by_city(df, row=current_row, col=1)
+            else:
+                # If only one profile, just show salary by city across 2 columns or next to sources
+                self.plot_salary_by_city(df, row=current_row, col=0)
+            
+            self._stale = False # We are clean now
 
         except Exception as e:
             print(f"Dashboard Error: {e}")
-            self.show_no_data()
+            import traceback
+            traceback.print_exc()
+
+    def mark_stale(self):
+        """Called by external tabs when data changes."""
+        self._stale = True
+
+    def draw_overall_stats(self, df):
+        # Calculate overall Average Salary
+        sal_df = df[(df['salary_min'] > 0) | (df['salary_max'] > 0)].copy()
+        avg_text = "Avg Salary: N/A"
+        if not sal_df.empty:
+            sal_df['avg'] = (sal_df['salary_min'] + sal_df['salary_max']) / 2
+            sal_df.loc[sal_df['salary_min'] == 0, 'avg'] = sal_df['salary_max']
+            sal_df.loc[sal_df['salary_max'] == 0, 'avg'] = sal_df['salary_min']
+            avg_all = sal_df['avg'].mean()
+            avg_text = f"Avg Salary\n€{int(avg_all):,}"
+
+        # Status counts for mini-funnel
+        status_counts = df['status'].value_counts()
+        
+        stats = [
+            ("Total", len(df), "#3498db"),
+            ("Wishlist", status_counts.get('wishlist', 0), "#f1c40f"),
+            ("Applied", status_counts.get('applied', 0), "#9b59b6"),
+            ("Responses", status_counts.get('response_received', 0), "#e67e22"),
+            ("Interviews", status_counts.get('interview', 0), "#2ecc71"),
+            ("Avg Salary", avg_text, "#ffffff") # White text for better readability
+        ]
+        
+        for text, value, color in stats:
+            card = ctk.CTkFrame(self.summary_frame, corner_radius=10, width=160, height=70, border_width=2, border_color=color)
+            card.pack(side="left", padx=10, pady=5)
+            card.pack_propagate(False)
+            
+            if isinstance(value, str) and "\n" in value:
+                v_parts = value.split("\n")
+                lbl_top = ctk.CTkLabel(card, text=v_parts[0], font=ctk.CTkFont(size=11))
+                lbl_top.pack(pady=(5,0))
+                lbl_bot = ctk.CTkLabel(card, text=v_parts[1], font=ctk.CTkFont(size=14, weight="bold"), text_color=color)
+                lbl_bot.pack()
+            else:
+                lbl_title = ctk.CTkLabel(card, text=text, font=ctk.CTkFont(size=11))
+                lbl_title.pack(pady=(5,0))
+                lbl_val = ctk.CTkLabel(card, text=str(value), font=ctk.CTkFont(size=20, weight="bold"), text_color=color)
+                lbl_val.pack()
+                
+            self.stats_labels.append(card)
 
     def plot_status_funnel(self, df, row, col):
         status_counts = df['status'].value_counts()
-        # Define order and nice labels
-        order = ['wishlist', 'applied', 'interview', 'offer', 'rejected']
+        # Updated order with response_received
+        order = ['wishlist', 'applied', 'response_received', 'interview', 'offer', 'rejected']
         counts = [status_counts.get(s, 0) for s in order]
-        labels = [s.capitalize() for s in order]
+        
+        # Human readable labels
+        labels = ['Wishlist', 'Applied', 'Response', 'Interview', 'Offer', 'Rejected']
 
         fig, ax = plt.subplots(figsize=(5, 4))
-        fig.patch.set_facecolor('#2b2b2b' if ctk.get_appearance_mode() == "Dark" else '#dbdbdb')
-        ax.set_facecolor('#2b2b2b' if ctk.get_appearance_mode() == "Dark" else '#dbdbdb')
+        # ... rest of formatting ...
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg_col = '#2b2b2b' if is_dark else '#dbdbdb'
+        fig.patch.set_facecolor(bg_col)
+        ax.set_facecolor(bg_col)
         
-        colors = ['#3498db', '#9b59b6', '#f1c40f', '#2ecc71', '#e74c3c']
+        colors = ['#3498db', '#9b59b6', '#e67e22', '#2ecc71', '#27ae60', '#e74c3c']
         bars = ax.bar(labels, counts, color=colors)
-        ax.set_title("Application Pipeline", color='white' if ctk.get_appearance_mode() == "Dark" else 'black')
-        ax.tick_params(axis='x', colors='white' if ctk.get_appearance_mode() == "Dark" else 'black')
-        ax.tick_params(axis='y', colors='white' if ctk.get_appearance_mode() == "Dark" else 'black')
+        ax.set_title("Application Pipeline", color='white' if is_dark else 'black')
+        ax.tick_params(axis='x', colors='white' if is_dark else 'black', rotation=45)
+        ax.tick_params(axis='y', colors='white' if is_dark else 'black')
         
         canvas = FigureCanvasTkAgg(fig, master=self.scroll_container)
         canvas.draw()
@@ -117,17 +208,88 @@ class DashboardTab(ctk.CTkFrame):
         self.canvases.append(canvas)
         plt.close(fig)
 
-    def plot_salaries(self, df, row, col):
-        # We need salary columns (this might require adding them if missing)
+    def plot_jobs_by_city(self, df, row, col):
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg_col = '#2b2b2b' if is_dark else '#dbdbdb'
+        txt_col = 'white' if is_dark else 'black'
+
         fig, ax = plt.subplots(figsize=(5, 4))
-        fig.patch.set_facecolor('#2b2b2b' if ctk.get_appearance_mode() == "Dark" else '#dbdbdb')
-        ax.set_facecolor('#2b2b2b' if ctk.get_appearance_mode() == "Dark" else '#dbdbdb')
+        fig.patch.set_facecolor(bg_col)
+        ax.set_facecolor(bg_col)
         
-        # Placeholder till we have real salary data in Pulse
-        source_counts = df['location'].value_counts().head(8)
-        source_counts.plot(kind='pie', ax=ax, autopct='%1.1f%%', colors=plt.cm.Paired.colors)
-        ax.set_ylabel('')
-        ax.set_title("Jobs by City", color='white' if ctk.get_appearance_mode() == "Dark" else 'black')
+        city_counts = df['location'].value_counts().head(10)
+        city_counts.plot(kind='bar', ax=ax, color='#3498db')
+        ax.set_title("Top 10 Cities", color=txt_col)
+        ax.tick_params(axis='x', colors=txt_col, rotation=45)
+        ax.tick_params(axis='y', colors=txt_col)
+        fig.tight_layout()
+
+        canvas = FigureCanvasTkAgg(fig, master=self.scroll_container)
+        canvas.draw()
+        canvas.get_tk_widget().grid(row=row, column=col, padx=10, pady=10, sticky="nsew")
+        self.canvases.append(canvas)
+        plt.close(fig)
+
+    def plot_salary_by_role(self, df, row, col):
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg_col = '#2b2b2b' if is_dark else '#dbdbdb'
+        txt_col = 'white' if is_dark else 'black'
+
+        # Filter for valid salaries and calculate avg
+        sal_df = df[(df['salary_min'] > 0) | (df['salary_max'] > 0)].copy()
+        if sal_df.empty:
+            return # No data to plot
+
+        sal_df['avg'] = (sal_df['salary_min'] + sal_df['salary_max']) / 2
+        sal_df.loc[sal_df['salary_min'] == 0, 'avg'] = sal_df['salary_max']
+        sal_df.loc[sal_df['salary_max'] == 0, 'avg'] = sal_df['salary_min']
+        
+        # Group by profile/role name
+        role_salaries = sal_df.groupby('profile_name')['avg'].mean().sort_values()
+
+        fig, ax = plt.subplots(figsize=(5, 4))
+        fig.patch.set_facecolor(bg_col)
+        ax.set_facecolor(bg_col)
+        
+        role_salaries.plot(kind='barh', ax=ax, color='#9b59b6')
+        ax.set_title("Avg Salary by Profile", color=txt_col)
+        ax.tick_params(axis='x', colors=txt_col)
+        ax.tick_params(axis='y', colors=txt_col)
+        fig.tight_layout()
+
+        canvas = FigureCanvasTkAgg(fig, master=self.scroll_container)
+        canvas.draw()
+        canvas.get_tk_widget().grid(row=row, column=col, padx=10, pady=10, sticky="nsew")
+        self.canvases.append(canvas)
+        plt.close(fig)
+
+    def plot_salary_by_city(self, df, row, col):
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg_col = '#2b2b2b' if is_dark else '#dbdbdb'
+        txt_col = 'white' if is_dark else 'black'
+
+        sal_df = df[(df['salary_min'] > 0) | (df['salary_max'] > 0)].copy()
+        if sal_df.empty:
+            return
+
+        sal_df['avg'] = (sal_df['salary_min'] + sal_df['salary_max']) / 2
+        sal_df.loc[sal_df['salary_min'] == 0, 'avg'] = sal_df['salary_max']
+        sal_df.loc[sal_df['salary_max'] == 0, 'avg'] = sal_df['salary_min']
+        
+        # Filter for top cities with enough data (e.g. at least 3 vacancies)
+        city_counts = sal_df['location'].value_counts()
+        top_cities = city_counts[city_counts >= 1].head(8).index
+        city_salaries = sal_df[sal_df['location'].isin(top_cities)].groupby('location')['avg'].mean().sort_values()
+
+        fig, ax = plt.subplots(figsize=(5, 4))
+        fig.patch.set_facecolor(bg_col)
+        ax.set_facecolor(bg_col)
+        
+        city_salaries.plot(kind='barh', ax=ax, color='#2ecc71')
+        ax.set_title("Avg Salary by City (Top)", color=txt_col)
+        ax.tick_params(axis='x', colors=txt_col)
+        ax.tick_params(axis='y', colors=txt_col)
+        fig.tight_layout()
 
         canvas = FigureCanvasTkAgg(fig, master=self.scroll_container)
         canvas.draw()
@@ -167,3 +329,6 @@ class DashboardTab(ctk.CTkFrame):
         texts = TRANSLATIONS[lang]
         self.label.configure(text=texts["stats_title"])
         # Info label was in old version, removed now for full charts
+
+if __name__ == "__main__":
+    pass

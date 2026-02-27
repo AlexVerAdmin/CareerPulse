@@ -3,7 +3,7 @@ SPECIALTY_DEFAULTS = {
     "Datenanalyst": {
         "roles": ["Datenanalyst", "Data Analyst", "Business Analyst", "BI Analyst", "Reporting Analyst"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -13,7 +13,7 @@ SPECIALTY_DEFAULTS = {
     "Python-Entwickler": {
         "roles": ["Python Developer", "Python-Entwickler", "Backend Developer", "Django Developer", "FastAPI"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -23,7 +23,7 @@ SPECIALTY_DEFAULTS = {
     "Webentwickler": {
         "roles": ["Webentwickler", "Frontend Developer", "Backend Developer", "Fullstack Developer", "JavaScript Developer"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -33,7 +33,7 @@ SPECIALTY_DEFAULTS = {
     "UX/UI-Designer": {
         "roles": ["UX Designer", "UI Designer", "UX/UI Designer", "Product Designer", "Webdesigner"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -43,7 +43,7 @@ SPECIALTY_DEFAULTS = {
     "Marketplace Manager": {
         "roles": ["Marketplace Manager", "E-Commerce Manager", "Amazon Manager", "Shop Manager"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -53,7 +53,7 @@ SPECIALTY_DEFAULTS = {
     "Buchhaltung": {
         "roles": ["Buchhalter", "Finanzbuchhalter", "Bilanzbuchhalter", "Steuerfachangestellter", "Accountant"],
         "levels": ["Junior", "Entry Level", "Absolvent", "Trainee", "Internship", "Intern"],
-        "sources": ["Adzuna", "StepStone", "Xing", "Arbeitsagentur"],
+        "sources": ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"],
         "countries": ["DE"],
         "cities": [],
         "remote": ["On-site", "Hybrid", "Remote", "Remote preferred"],
@@ -63,7 +63,7 @@ SPECIALTY_DEFAULTS = {
 }
 
 # General lists for adding new items
-ALL_SOURCES = ["Adzuna", "StepStone", "Xing", "Arbeitsagentur", "LinkedIn", "Indeed"]
+ALL_SOURCES = ["Arbeitsagentur", "StepStone", "Xing", "Adzuna"]
 ALL_COUNTRIES = ["DE", "AT", "CH", "UA", "PL", "GB", "US"]
 ALL_REMOTE_OPTIONS = ["On-site", "Hybrid", "Remote", "Remote preferred"]
 

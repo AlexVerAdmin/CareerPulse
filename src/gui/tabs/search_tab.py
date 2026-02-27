@@ -1,9 +1,12 @@
 import customtkinter as ctk
+import sqlite3
+import re
+import pandas as pd
 from utils.translations import TRANSLATIONS
 from utils.defaults import SPECIALTY_DEFAULTS, ALL_SOURCES, ALL_COUNTRIES, ALL_REMOTE_OPTIONS, ALL_CITIES
 from utils.config_manager import ConfigManager
 from gui.components.multi_select import MultiSelect
-from tkinter import messagebox, filedialog, Menu
+from tkinter import filedialog, Menu
 import tkinter as tk
 import threading
 import time
@@ -14,7 +17,7 @@ from data_utils import fix_mojibake, simplify_title, normalize_location, get_job
 from scrapers.adzuna import AdzunaScraper
 from scrapers.arbeitsagentur import ArbeitsagenturScraper
 from skill_extractor import SkillExtractor
-from gui.gui_utils import add_context_menu, make_label_copyable
+from gui.gui_utils import add_context_menu, make_label_copyable, messagebox
 
 class SearchTab(ctk.CTkFrame):
     def __init__(self, master, db_manager, **kwargs):
@@ -25,8 +28,11 @@ class SearchTab(ctk.CTkFrame):
         self.is_running = False
         self.found_vacancies = []
         self.active_profile = None
+        
+        lang = getattr(self.master, 'lang', "UA")
+        texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
 
-        self.label = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=24, weight="bold"))
+        self.label = ctk.CTkLabel(self, text=texts.get("job_search", "Job Search"), font=ctk.CTkFont(size=24, weight="bold"))
         self.label.grid(row=0, column=0, columnspan=2, padx=20, pady=10, sticky="w")
 
         # Main horizontal layout: Left settings, Right results
@@ -148,6 +154,24 @@ class SearchTab(ctk.CTkFrame):
         self.meta_editor = ctk.CTkFrame(self.detail_scroll, fg_color=("#EAEAEA", "#2B2B2B"))
         self.meta_editor.pack(fill="x", pady=10, padx=5)
 
+        # Quick Tools Row (SMART PASTE)
+        self.tools_row = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
+        self.tools_row.pack(fill="x", pady=(10, 5), padx=10)
+        
+        self.smart_paste_btn = ctk.CTkButton(self.tools_row, 
+                                           text=texts.get("smart_paste", "Smart Paste (4-in-1)"),
+                                           fg_color="#9C27B0", hover_color="#7B1FA2",
+                                           font=ctk.CTkFont(size=12, weight="bold"),
+                                           command=self.smart_paste_from_clipboard)
+        self.smart_paste_btn.pack(side="left", fill="both", expand=True, padx=(0, 5))
+        
+        self.extract_desc_btn = ctk.CTkButton(self.tools_row, 
+                                           text=texts.get("extract_from_desc", "Extract from Desc"),
+                                           fg_color="#607D8B", hover_color="#455A64",
+                                           font=ctk.CTkFont(size=11),
+                                           command=self.extract_meta_from_description)
+        self.extract_desc_btn.pack(side="left", fill="both", expand=True)
+        
         # 1. First row: ID and Date
         self.row1 = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
         self.row1.pack(fill="x", pady=5, padx=10)
@@ -158,34 +182,62 @@ class SearchTab(ctk.CTkFrame):
         self.created_label = ctk.CTkLabel(self.row1, text="Found on: N/A", font=ctk.CTkFont(size=11), text_color="gray")
         self.created_label.pack(side="right")
 
+        # 1b. Title Row
+        self.row1b = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
+        self.row1b.pack(fill="x", pady=2, padx=10)
+        self.lbl_title = ctk.CTkLabel(self.row1b, text=texts.get("title", "Title:"), width=80, anchor="w")
+        self.lbl_title.pack(side="left")
+        self.title_entry = ctk.CTkEntry(self.row1b, height=28)
+        self.title_entry.pack(side="left", fill="x", expand=True)
+        
         # 2. Company row
         self.row2 = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
         self.row2.pack(fill="x", pady=2, padx=10)
-        self.lbl_company = ctk.CTkLabel(self.row2, text="Company:", width=80, anchor="w")
+        self.lbl_company = ctk.CTkLabel(self.row2, text=texts.get("company", "Company:"), width=80, anchor="w")
         self.lbl_company.pack(side="left")
         self.company_entry = ctk.CTkEntry(self.row2, height=28)
         self.company_entry.pack(side="left", fill="x", expand=True)
 
+        self.paste_comp_btn = ctk.CTkButton(self.row2, text=texts.get("paste", "Paste"), width=50, height=28, 
+                                          fg_color=("#D0D0D0", "#3D3D3D"), text_color=("#333333", "#EEEEEE"),
+                                          hover_color=("#BBBBBB", "#4D4D4D"),
+                                          command=lambda: self.paste_to_widget(self.company_entry))
+        self.paste_comp_btn.pack(side="right", padx=(5, 0))
+
         # 3. Location row
         self.row3 = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
         self.row3.pack(fill="x", pady=2, padx=10)
-        self.lbl_location = ctk.CTkLabel(self.row3, text="Location:", width=80, anchor="w")
+        self.lbl_location = ctk.CTkLabel(self.row3, text=texts.get("location", "Location:"), width=80, anchor="w")
         self.lbl_location.pack(side="left")
         self.location_entry = ctk.CTkEntry(self.row3, height=28)
         self.location_entry.pack(side="left", fill="x", expand=True)
 
+        self.paste_loc_btn = ctk.CTkButton(self.row3, text=texts.get("paste", "Paste"), width=50, height=28, 
+                                         fg_color=("#D0D0D0", "#3D3D3D"), text_color=("#333333", "#EEEEEE"),
+                                         hover_color=("#BBBBBB", "#4D4D4D"),
+                                         command=lambda: self.paste_to_widget(self.location_entry))
+        self.paste_loc_btn.pack(side="right", padx=(5, 0))
+
         # 4. Salary range row
         self.row4 = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
         self.row4.pack(fill="x", pady=2, padx=10)
-        self.lbl_salary_min = ctk.CTkLabel(self.row4, text="Salary (Min):", width=80, anchor="w")
-        self.lbl_salary_min.pack(side="left")
-        self.salary_min_entry = ctk.CTkEntry(self.row4, width=80, height=28)
-        self.salary_min_entry.pack(side="left", padx=(0, 20))
         
-        self.lbl_salary_max = ctk.CTkLabel(self.row4, text="Salary (Max):", width=80, anchor="w")
+        self.lbl_salary_min = ctk.CTkLabel(self.row4, text=texts.get("salary_min", "Salary (Min):"), width=85, anchor="w")
+        self.lbl_salary_min.pack(side="left")
+        self.salary_min_entry = ctk.CTkEntry(self.row4, width=65, height=28)
+        self.salary_min_entry.pack(side="left", padx=(0, 10))
+        
+        self.lbl_salary_max = ctk.CTkLabel(self.row4, text=texts.get("salary_max", "Salary (Max):"), width=85, anchor="w")
         self.lbl_salary_max.pack(side="left")
-        self.salary_max_entry = ctk.CTkEntry(self.row4, width=80, height=28)
-        self.salary_max_entry.pack(side="left")
+        self.salary_max_entry = ctk.CTkEntry(self.row4, width=65, height=28)
+        self.salary_max_entry.pack(side="left", padx=(0, 10))
+
+        # Single Smart Paste button for both fields
+        self.paste_salary_btn = ctk.CTkButton(self.row4, text="📒", width=35, height=28, 
+                                            fg_color=("#D0D0D0", "#3D3D3D"), text_color=("#333333", "#EEEEEE"),
+                                            hover_color=("#BBBBBB", "#4D4D4D"),
+                                            command=self.smart_paste_salary)
+        self.paste_salary_btn.pack(side="left")
 
         # 4b. Skills row (New)
         self.row4b = ctk.CTkFrame(self.meta_editor, fg_color="transparent")
@@ -196,7 +248,7 @@ class SearchTab(ctk.CTkFrame):
         self.skills_entry.pack(side="left", fill="x", expand=True)
 
         # Apply Context Menu to all inputs (including description)
-        for widget in [self.company_entry, self.location_entry, self.salary_min_entry, self.salary_max_entry, self.skills_entry]:
+        for widget in [self.title_entry, self.company_entry, self.location_entry, self.salary_min_entry, self.salary_max_entry, self.skills_entry]:
             add_context_menu(widget)
 
         # 5. Global metadata save button
@@ -209,22 +261,55 @@ class SearchTab(ctk.CTkFrame):
         self.app_frame = ctk.CTkFrame(self.detail_scroll)
         self.app_frame.pack(fill="x", pady=10, padx=5)
 
-        self.resume_label = ctk.CTkLabel(self.app_frame, text="Resume File:")
-        self.resume_label.grid(row=0, column=0, padx=10, pady=5, sticky="w")
-        self.resume_path_label = ctk.CTkLabel(self.app_frame, text="None", text_color="gray")
-        self.resume_path_label.grid(row=0, column=1, padx=10, pady=5, sticky="w")
-        self.resume_btn = ctk.CTkButton(self.app_frame, text="Select...", width=100, command=lambda: self.select_file("resume"))
-        self.resume_btn.grid(row=0, column=2, padx=10, pady=5)
+        # 1. Action Row (Now on top for easier access)
+        self.actions_row = ctk.CTkFrame(self.app_frame, fg_color="transparent")
+        self.actions_row.grid(row=0, column=0, columnspan=2, padx=10, pady=5, sticky="ew")
 
-        self.req_label = ctk.CTkLabel(self.app_frame, text="Request File:")
-        self.req_label.grid(row=1, column=0, padx=10, pady=5, sticky="w")
-        self.req_path_label = ctk.CTkLabel(self.app_frame, text="None", text_color="gray")
-        self.req_path_label.grid(row=1, column=1, padx=10, pady=5, sticky="w")
-        self.req_btn = ctk.CTkButton(self.app_frame, text="Select...", width=100, command=lambda: self.select_file("request"))
-        self.req_btn.grid(row=1, column=2, padx=10, pady=5)
+        # 2. Documents Section (Hidden for search_result status)
+        self.docs_grid_frame = ctk.CTkFrame(self.app_frame, fg_color="transparent")
+        self.docs_grid_frame.grid(row=1, column=0, columnspan=2, padx=1, pady=1, sticky="nsew")
 
-        self.apply_btn = ctk.CTkButton(self.app_frame, text="Mark as Applied", fg_color="blue", command=self.save_as_applied)
-        self.apply_btn.grid(row=2, column=0, columnspan=3, padx=10, pady=10, sticky="ew")
+        # Left side: My Documents
+        self.left_docs_frame = ctk.CTkFrame(self.docs_grid_frame, fg_color="transparent")
+        self.left_docs_frame.grid(row=0, column=0, padx=10, pady=5, sticky="nsew")
+        self.docs_grid_frame.grid_columnconfigure(0, weight=1)
+
+        self.lbl_my_docs = ctk.CTkLabel(self.left_docs_frame, text=texts.get("application_docs", "My Documents:"), font=ctk.CTkFont(size=12, weight="bold"))
+        self.lbl_my_docs.pack(anchor="w", pady=(0, 5))
+
+        self.my_docs_list = ctk.CTkFrame(self.left_docs_frame, fg_color="transparent")
+        self.my_docs_list.pack(fill="x")
+
+        self.add_my_doc_btn = ctk.CTkButton(self.left_docs_frame, text=texts.get("add_doc", "+ Add Document"), height=24, font=ctk.CTkFont(size=11), 
+                                          command=lambda: self.add_document_ui("app"))
+        self.add_my_doc_btn.pack(fill="x", pady=5)
+
+        # Right side: Employer Responses
+        self.right_docs_frame = ctk.CTkFrame(self.docs_grid_frame, fg_color="transparent")
+        self.right_docs_frame.grid(row=0, column=1, padx=10, pady=5, sticky="nsew")
+        self.docs_grid_frame.grid_columnconfigure(1, weight=1)
+
+        self.lbl_resp_docs = ctk.CTkLabel(self.right_docs_frame, text=texts.get("response_docs", "Responses:"), font=ctk.CTkFont(size=12, weight="bold"))
+        self.lbl_resp_docs.pack(anchor="w", pady=(0, 5))
+
+        self.resp_docs_list = ctk.CTkFrame(self.right_docs_frame, fg_color="transparent")
+        self.resp_docs_list.pack(fill="x")
+
+        self.add_resp_doc_btn = ctk.CTkButton(self.right_docs_frame, text=texts.get("add_doc", "+ Add Response"), height=24, font=ctk.CTkFont(size=11),
+                                           command=lambda: self.add_document_ui("resp"))
+        self.add_resp_doc_btn.pack(fill="x", pady=5)
+
+        # Define buttons in Action Row
+        self.apply_btn = ctk.CTkButton(self.actions_row, text=texts.get("set_applied", "Mark as Applied"), fg_color="blue", command=lambda: self.move_to_status("applied"))
+        self.apply_btn.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        
+        self.btn_resp_received = ctk.CTkButton(self.actions_row, text=texts.get("response_received", "Got Response"), fg_color="#FF9800", 
+                                              command=lambda: self.move_to_status("response_received"))
+        self.btn_resp_received.pack(side="left", fill="x", expand=True, padx=(2, 2))
+
+        self.btn_interview = ctk.CTkButton(self.actions_row, text=texts.get("interview", "Interview"), fg_color="#2ecc71", 
+                                              command=lambda: self.move_to_status("interview"))
+        self.btn_interview.pack(side="left", fill="x", expand=True, padx=(2, 0))
 
         # Description text setup inside scroll, but with its own height control
         self.desc_header_frame = ctk.CTkFrame(self.detail_scroll, fg_color="transparent")
@@ -238,6 +323,12 @@ class SearchTab(ctk.CTkFrame):
                                          fg_color="#4CAF50", hover_color="#388E3C",
                                          command=self.save_description_edit)
         self.save_desc_btn.pack(side="right")
+
+        self.paste_desc_btn = ctk.CTkButton(self.desc_header_frame, text="📋 Paste", 
+                                          width=80, height=24, font=ctk.CTkFont(size=11),
+                                          fg_color="transparent", text_color=("#808080", "#A0A0A0"),
+                                          command=lambda: self.paste_to_widget(self.detail_text))
+        self.paste_desc_btn.pack(side="right", padx=10)
 
         self.detail_text = ctk.CTkTextbox(self.detail_scroll, font=ctk.CTkFont(size=13), height=500)
         self.detail_text.pack(fill="both", expand=True, padx=5, pady=5)
@@ -302,7 +393,6 @@ class SearchTab(ctk.CTkFrame):
         if not tpl: return
         
         # Confirmation
-        from tkinter import messagebox
         if not messagebox.askyesno("Confirm Template", f"Apply '{choice}' template? This will replace your current settings for this profile."):
             self.template_menu.set("None")
             return
@@ -348,6 +438,21 @@ class SearchTab(ctk.CTkFrame):
         self.list_view.pack(fill="both", expand=True)
 
     def show_detail(self, vacancy):
+        # STABILITY: Re-fetch the latest data from DB using signature or ID 
+        # to prevent ID mismatch (#103 vs #104) due to background updates
+        sig = vacancy.get('signature')
+        v_id = vacancy.get('id')
+        
+        # Simple lookup in DB
+        with sqlite3.connect(self.db_manager.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            if v_id: cursor.execute("SELECT * FROM vacancies WHERE id = ?", (v_id,))
+            else: cursor.execute("SELECT * FROM vacancies WHERE signature = ?", (sig,))
+            row = cursor.fetchone()
+            if row: 
+                vacancy = dict(row) # Updated fresh version
+
         self.current_vacancy = vacancy
         self.list_view.pack_forget()
         self.detail_view.pack(fill="both", expand=True)
@@ -359,6 +464,7 @@ class SearchTab(ctk.CTkFrame):
         self.translate_btn.configure(text=texts.get("translate", "Translate"))
         self.extract_skills_btn.configure(text=texts.get("find_skills", "Find Skills"))
         self.save_meta_btn.configure(text=texts.get("save_changes", "Save Changes"))
+        self.lbl_title.configure(text=texts.get("title", "Title:"))
         self.lbl_company.configure(text=texts.get("company", "Company:"))
         self.lbl_location.configure(text=texts.get("location", "Location:"))
         self.lbl_salary_min.configure(text=texts.get("salary_min", "Salary (Min):"))
@@ -367,7 +473,7 @@ class SearchTab(ctk.CTkFrame):
         self.save_desc_btn.configure(text=texts.get("save_desc", "Save Description"))
         self.desc_label.configure(text=texts.get("description", "Description"))
 
-        # 1. Headline - ONLY Title as requested
+        # 1. Headline
         title = vacancy.get('title', 'Unknown Title')
         company = fix_mojibake(str(vacancy.get('company', 'Unknown')))
         self.vacancy_title_label.configure(text=f"{title}")
@@ -380,6 +486,10 @@ class SearchTab(ctk.CTkFrame):
         platform_info = f"{texts['found_on']} {vacancy.get('source', '').upper()} | Seen: {date_str[:10]}"
         self.created_label.configure(text=platform_info)
 
+        # Title entry
+        self.title_entry.delete(0, "end")
+        self.title_entry.insert(0, title)
+
         # Company entry
         self.company_entry.delete(0, "end")
         self.company_entry.insert(0, company)
@@ -388,14 +498,18 @@ class SearchTab(ctk.CTkFrame):
         self.location_entry.delete(0, "end")
         self.location_entry.insert(0, vacancy.get('location', ''))
 
-        # Salary entries (handle None)
+        # Salary entries (handle None and NaN)
         self.salary_min_entry.delete(0, "end")
         s_min = vacancy.get('salary_min')
-        if s_min: self.salary_min_entry.insert(0, str(int(s_min)))
+        if s_min and not pd.isna(s_min): 
+            try: self.salary_min_entry.insert(0, str(int(float(s_min))))
+            except: pass
 
         self.salary_max_entry.delete(0, "end")
         s_max = vacancy.get('salary_max')
-        if s_max: self.salary_max_entry.insert(0, str(int(s_max)))
+        if s_max and not pd.isna(s_max): 
+            try: self.salary_max_entry.insert(0, str(int(float(s_max))))
+            except: pass
 
         # Skills entry
         self.skills_entry.delete(0, "end")
@@ -417,9 +531,8 @@ class SearchTab(ctk.CTkFrame):
         self.highlight_keywords()
         self.detail_text.see("1.0")
         
-        # Reset selection labels
-        self.resume_path_label.configure(text="None")
-        self.req_path_label.configure(text="None")
+        # Draw and Load Documents
+        self.update_docs_displays()
 
     def clean_description(self, text):
         """Standardizes description formatting (newlines, bullet points, etc)."""
@@ -436,8 +549,8 @@ class SearchTab(ctk.CTkFrame):
 
     def highlight_keywords(self):
         """Highlights important keywords in the description box."""
-        self.detail_text.tag_config("important", foreground="#1f538d", font=ctk.CTkFont(weight="bold"))
-        self.detail_text.tag_config("salary", foreground="green", font=ctk.CTkFont(weight="bold"))
+        self.detail_text.tag_config("important", foreground="#1f538d")
+        self.detail_text.tag_config("salary", foreground="green")
         
         content = self.detail_text.get("1.0", "end").lower()
         
@@ -459,35 +572,308 @@ class SearchTab(ctk.CTkFrame):
                 self.detail_text.tag_add("salary", start, end)
 
     def select_file(self, file_type):
+        """Deprecated: use add_document_ui instead."""
+        self.add_document_ui("app")
+
+    def add_document_ui(self, doc_type):
+        """Standard file dialog to add a document to the current vacancy."""
+        if not self.current_vacancy: return
         file_path = filedialog.askopenfilename()
-        if file_path:
-            name = os.path.basename(file_path)
-            if file_type == "resume":
-                self.resume_path_label.configure(text=name)
-                self.current_vacancy["resume_path"] = file_path
+        if not file_path: return
+
+        import json
+        field = "app_docs" if doc_type == "app" else "resp_docs"
+        current_json = self.current_vacancy.get(field, "[]")
+        try:
+            docs = json.loads(current_json) if current_json else []
+        except: docs = []
+        
+        if file_path not in docs:
+            docs.append(file_path)
+            self.current_vacancy[field] = json.dumps(docs)
+            # Auto-save to SQLite immediately for documents
+            if self.active_profile:
+                self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
+            self.update_docs_displays()
+
+    def update_docs_displays(self):
+        """Redraws the lists of associated documents."""
+        if not self.current_vacancy: return
+        import json
+        
+        lang = getattr(self.master, 'lang', "UA")
+        texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
+
+        # 0. Show/Hide based on status to save space
+        status = self.current_vacancy.get("status", "search_result")
+        if status == "search_result":
+            self.docs_grid_frame.grid_remove()
+        else:
+            self.docs_grid_frame.grid()
+
+        # 1. Clear current displays
+        for child in self.my_docs_list.winfo_children(): child.destroy()
+        for child in self.resp_docs_list.winfo_children(): child.destroy()
+
+        # 2. Draw Application Docs
+        app_docs_json = self.current_vacancy.get("app_docs", "[]")
+        try: app_docs = json.loads(app_docs_json) if app_docs_json else []
+        except: app_docs = []
+        
+        for i, path in enumerate(app_docs):
+            self._add_doc_row(self.my_docs_list, path, "app", i, texts)
+
+        # 3. Draw Response Docs
+        resp_docs_json = self.current_vacancy.get("resp_docs", "[]")
+        try: resp_docs = json.loads(resp_docs_json) if resp_docs_json else []
+        except: resp_docs = []
+        
+        for i, path in enumerate(resp_docs):
+            self._add_doc_row(self.resp_docs_list, path, "resp", i, texts)
+
+        # 4. Ultra-Dynamic Visibility: Hide the Replies column if empty for early stages
+        if status != "search_result":
+            # If we are in Wishlist/Applied but have no replies, hide the right column to give more space to the left one
+            if len(resp_docs) == 0 and status in ["wishlist", "applied"]:
+                self.right_docs_frame.grid_remove()
+                self.docs_grid_frame.grid_columnconfigure(1, weight=0) # Collapsed
             else:
-                self.req_path_label.configure(text=name)
-                self.current_vacancy["request_path"] = file_path
+                self.right_docs_frame.grid()
+                self.docs_grid_frame.grid_columnconfigure(1, weight=1) # Expanded
+            
+            # Hide Personal Docs only if empty and we have responses? 
+            # No, usually My Docs should be visible for Wishlist/Applied to allow adding.
+            if len(app_docs) == 0 and status not in ["wishlist", "applied"]:
+                # If we have a response received but NO application docs (maybe manually added status?), hide it
+                if len(resp_docs) > 0:
+                    self.left_docs_frame.grid_remove()
+                    self.docs_grid_frame.grid_columnconfigure(0, weight=0)
+            else:
+                self.left_docs_frame.grid()
+                self.docs_grid_frame.grid_columnconfigure(0, weight=1)
+
+    def _add_doc_row(self, parent, path, doc_type, index, texts):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=1)
+        
+        name = os.path.basename(path)
+        lbl = ctk.CTkLabel(row, text=name, font=ctk.CTkFont(size=11), anchor="w")
+        lbl.pack(side="left", fill="x", expand=True)
+
+        # Open button
+        btn_open = ctk.CTkButton(row, text="📂", width=24, height=22, fg_color="transparent", 
+                               hover_color=("#D0D0D0", "#3D3D3D"),
+                               command=lambda p=path: os.startfile(p) if os.name == 'nt' else webbrowser.open(f'file://{p}'))
+        btn_open.pack(side="left", padx=2)
+
+        # Delete button
+        btn_del = ctk.CTkButton(row, text="✕", width=22, height=22, fg_color="transparent", 
+                               text_color="gray", hover_color=("#FFCCCC", "#552222"),
+                               command=lambda dt=doc_type, idx=index: self.remove_document(dt, idx))
+        btn_del.pack(side="left")
+
+    def remove_document(self, doc_type, index):
+        if not self.current_vacancy: return
+        import json
+        field = "app_docs" if doc_type == "app" else "resp_docs"
+        docs = json.loads(self.current_vacancy.get(field, "[]"))
+        if 0 <= index < len(docs):
+            docs.pop(index)
+            self.current_vacancy[field] = json.dumps(docs)
+            if self.active_profile:
+                self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
+            self.update_docs_displays()
+
+    def move_to_status(self, status):
+        """Moves current vacancy to a new status (e.g. response_received)."""
+        if not self.current_vacancy or not self.active_profile: return
+        self.current_vacancy["status"] = status
+        # First seen / last seen / etc handled by DB manager
+        self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
+        
+        # Mark other tabs as needing refresh
+        if hasattr(self.master, "dashboard_tab"):
+            self.master.dashboard_tab.mark_stale()
+            
+        lang = getattr(self.master, 'lang', "UA")
+        texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
+        messagebox.showinfo("Status Updated", f"Status changed to: {texts.get(status, status)}")
+        
+        # Immediate UI refresh in this tab
+        self.update_docs_displays()
 
     def open_url(self):
         if self.current_vacancy and self.current_vacancy.get("url"):
             webbrowser.open(self.current_vacancy["url"])
 
+    def paste_to_widget(self, widget):
+        """Helper to paste clipboard content directly into a CTK input widget with smart splitting for salaries."""
+        try:
+            text = self.clipboard_get().strip()
+            if not text: return
+
+            # SMARTER SALARY PASTE: If pasting into a salary field and it contains a range
+            if widget in [self.salary_min_entry, self.salary_max_entry]:
+                # Heuristic: split by common range separators
+                parts = re.split(r'\s*[-–—то]\s*', text)
+                if len(parts) >= 2:
+                    # Extract only numbers from the parts
+                    def clean_num(s): return "".join(filter(str.isdigit, s))
+                    v1, v2 = clean_num(parts[0]), clean_num(parts[1])
+                    if v1 and v2:
+                        self.salary_min_entry.delete(0, "end")
+                        self.salary_min_entry.insert(0, v1)
+                        self.salary_max_entry.delete(0, "end")
+                        self.salary_max_entry.insert(0, v2)
+                        return
+
+            if isinstance(widget, ctk.CTkEntry):
+                if widget in [self.salary_min_entry, self.salary_max_entry]:
+                    # Just numbers for salary
+                    text = "".join(filter(str.isdigit, text))
+                widget.delete(0, "end")
+                widget.insert(0, text)
+            elif isinstance(widget, ctk.CTkTextbox):
+                widget.insert("insert", text)
+        except Exception as e:
+            print(f"Paste error: {e}")
+            pass
+
+    def smart_paste_salary(self):
+        """Extracts salary range from clipboard and fills BOTH min and max fields."""
+        try:
+            from description_manager import DescriptionManager
+            text = self.clipboard_get().strip()
+            if not text: return
+            
+            dm = DescriptionManager()
+            # This uses our improved logic with commas and different range characters
+            v1, v2 = dm.extract_salary_from_text(text)
+            
+            if v1 and v2:
+                # Use str(int(v)) to remove decimals if they are .0
+                self.salary_min_entry.delete(0, "end")
+                self.salary_min_entry.insert(0, str(int(v1)))
+                self.salary_max_entry.delete(0, "end")
+                self.salary_max_entry.insert(0, str(int(v2)))
+            else:
+                # Fallback: maybe it's just one number or something we missed
+                # Let's try to extract any numbers present
+                nums = re.findall(r'\d{3,}(?:[.,]\d+)?', text.replace(' ', '').replace(',', ''))
+                if nums:
+                    self.salary_min_entry.delete(0, "end")
+                    self.salary_min_entry.insert(0, nums[0])
+                    if len(nums) > 1:
+                        self.salary_max_entry.delete(0, "end")
+                        self.salary_max_entry.insert(0, nums[1])
+        except Exception as e:
+            pass
+
+    def smart_paste_from_clipboard(self):
+        """Extracts Title, Company, Location, and Salary from a clipboard block."""
+        try:
+            text = self.clipboard_get().strip()
+            if not text:
+                return
+
+            from description_manager import DescriptionManager
+            dm = DescriptionManager()
+            extracted = dm.parse_header_block(text)
+            
+            count = 0
+            if extracted.get("title") and self.current_vacancy:
+                # Update title in card and editor
+                self.current_vacancy["title"] = extracted["title"]
+                self.vacancy_title_label.configure(text=extracted["title"])
+                count += 1
+            
+            if extracted.get("company"):
+                self.company_entry.delete(0, "end")
+                self.company_entry.insert(0, extracted["company"])
+                count += 1
+                
+            if extracted.get("location"):
+                self.location_entry.delete(0, "end")
+                self.location_entry.insert(0, extracted["location"])
+                count += 1
+                
+            if extracted.get("salary_min"):
+                self.salary_min_entry.delete(0, "end")
+                self.salary_min_entry.insert(0, str(int(extracted["salary_min"])))
+                self.salary_max_entry.delete(0, "end")
+                self.salary_max_entry.insert(0, str(int(extracted["salary_max"])))
+                count += 1
+
+            lang = getattr(self.master, 'lang', "UA")
+            texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
+            
+            if count > 0:
+                msg = texts.get("smart_paste_success", "Extracted {0} fields.").format(count)
+                messagebox.showinfo("Smart Paste", msg)
+            else:
+                msg = texts.get("smart_paste_fail", "Could not find any clear data in the clipboard.")
+                messagebox.showwarning("Smart Paste", msg)
+                
+        except Exception as e:
+            print(f"Smart paste error: {e}")
+            pass
+
+    def extract_meta_from_description(self):
+        """Extracts missing metadata from the current description text."""
+        try:
+            content = self.detail_text.get("1.0", "end").strip()
+            if not content: return
+
+            from description_manager import DescriptionManager
+            dm = DescriptionManager()
+            extracted = dm.parse_header_block(content) # Re-use same parser
+            
+            # Specifically focus on filling fields that are empty or equal "Manual"
+            curr_comp = self.company_entry.get().strip()
+            curr_loc = self.location_entry.get().strip()
+            curr_min = self.salary_min_entry.get().strip()
+            
+            count = 0
+            if extracted.get("company") and (not curr_comp or curr_comp.lower() == "manual"):
+                self.company_entry.delete(0, "end")
+                self.company_entry.insert(0, extracted["company"])
+                count += 1
+            if extracted.get("location") and (not curr_loc or curr_loc.lower() == "manual"):
+                self.location_entry.delete(0, "end")
+                self.location_entry.insert(0, extracted["location"])
+                count += 1
+            if extracted.get("salary_min") and (not curr_min or curr_min in ["0", "None"]):
+                self.salary_min_entry.delete(0, "end")
+                self.salary_min_entry.insert(0, str(int(extracted["salary_min"])))
+                self.salary_max_entry.delete(0, "end")
+                self.salary_max_entry.insert(0, str(int(extracted["salary_max"])))
+                count += 1
+                
+            if count > 0:
+                lang = getattr(self.master, 'lang', "UA")
+                texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
+                messagebox.showinfo("Extraction", texts.get("smart_paste_success", "Extracted {0} fields.").format(count))
+        except: pass
+
     def save_all_meta(self):
         """Saves edited metadata from entries back to DB."""
         if not self.current_vacancy or not self.active_profile: return
         
+        new_title = self.title_entry.get().strip()
         new_company = self.company_entry.get().strip()
         new_location = self.location_entry.get().strip()
         new_min = self.salary_min_entry.get().strip()
         new_max = self.salary_max_entry.get().strip()
         new_skills = self.skills_entry.get().strip()
 
-        if not new_company or not new_location:
-            messagebox.showwarning("Incomplete Data", "Company and Location cannot be empty.")
+        if not new_title or not new_company or not new_location:
+            messagebox.showwarning("Incomplete Data", "Title, Company and Location cannot be empty.")
             return
 
-        # Update object
+        # Update object and Headline in UI
+        self.current_vacancy["title"] = new_title
+        self.vacancy_title_label.configure(text=new_title)
+        
         self.current_vacancy["company"] = new_company
         self.current_vacancy["location"] = new_location
         self.current_vacancy["extracted_skills"] = new_skills
@@ -507,13 +893,14 @@ class SearchTab(ctk.CTkFrame):
         if not self.current_vacancy or not self.active_profile: return
         
         new_desc = self.detail_text.get("1.0", "end").strip()
-        if not new_desc:
-            messagebox.showwarning("Empty Content", "Description cannot be completely empty.")
-            return
+        # Allow clearing translation but warn if original description is cleared
+        if not new_desc and not getattr(self, "is_showing_translation", False):
+            if not messagebox.askyesno("Empty Content", "Clear original description? This cannot be undone easily."):
+                return
 
         # Update object (save to proper field based on whether we are viewing translation)
         if getattr(self, "is_showing_translation", False):
-            self.current_vacancy["translated_description"] = new_desc
+            self.current_vacancy["translated_description"] = new_desc if new_desc else None
         else:
             self.current_vacancy["description"] = new_desc
             
@@ -553,14 +940,23 @@ class SearchTab(ctk.CTkFrame):
 
         threading.Thread(target=run_fetch, daemon=True).start()
 
+    def clean_description(self, text):
+        """Basic cleaning of job description text."""
+        if not text: return ""
+        # Remove multiple newlines
+        text = re.sub(r'\n{3,}', '\n\n', text)
+        # Remove excessive spaces
+        text = re.sub(r' {2,}', ' ', text)
+        return text.strip()
+
     def _update_fetched_desc(self, desc):
         """Updates the description in memory and DB, and tries to extract metadata like salary/skills."""
         if not self.current_vacancy or not self.active_profile: return
         
-        # Don't save errors to the DB! (Prevents losing previous good data)
-        if desc.startswith("ERR_") or desc.startswith("COULD NOT FETCH") or desc.startswith("FAILED TO FETCH") or desc.startswith("Error during fallback"):
+        # Don't save errors or 'nan' to the DB! (Prevents losing previous good data)
+        if not desc or str(desc).lower() == "nan" or desc.startswith("ERR_") or desc.startswith("COULD NOT FETCH") or desc.startswith("FAILED TO FETCH") or desc.startswith("Error during fallback"):
             self.detail_text.delete("1.0", "end")
-            self.detail_text.insert("end", desc) # Show to user, but don't commit
+            self.detail_text.insert("end", desc if desc else "No description found.") # Show to user, but don't commit
             return
 
         # Clean description formatting
@@ -576,12 +972,15 @@ class SearchTab(ctk.CTkFrame):
             dm = DescriptionManager()
             s_min, s_max = dm.extract_salary_from_text(desc)
             
-            # Update salary if current fields are empty
-            if s_min and not self.salary_min_entry.get():
+            # Update salary if current fields are empty OR if they contain 0
+            current_min = self.salary_min_entry.get().strip()
+            current_max = self.salary_max_entry.get().strip()
+            
+            if s_min and (not current_min or current_min == "0"):
                 self.salary_min_entry.delete(0, "end")
                 self.salary_min_entry.insert(0, str(int(s_min)))
                 self.current_vacancy["salary_min"] = s_min
-            if s_max and not self.salary_max_entry.get():
+            if s_max and (not current_max or current_max == "0"):
                 self.salary_max_entry.delete(0, "end")
                 self.salary_max_entry.insert(0, str(int(s_max)))
                 self.current_vacancy["salary_max"] = s_max
@@ -591,19 +990,20 @@ class SearchTab(ctk.CTkFrame):
             if not current_skills or current_skills.count(',') < 2:
                 from skill_extractor import SkillExtractor
                 extractor = SkillExtractor()
-                found_skills = extractor.extract_from_text(desc)
-                if found_skills:
-                    skills_str = ", ".join(found_skills)
+                new_skills_list = extractor.extract_from_text(desc)
+                if new_skills_list:
+                    new_skills_str = ", ".join(new_skills_list)
                     self.skills_entry.delete(0, "end")
-                    self.skills_entry.insert(0, skills_str)
-                    self.current_vacancy["extracted_skills"] = skills_str
+                    self.skills_entry.insert(0, new_skills_str)
+                    self.current_vacancy["extracted_skills"] = new_skills_str
             
-            self.highlight_keywords()
-        except:
-            pass # Extraction is a 'nice to have' feature during manual fetch
+            # Auto-save changes to DB
+            self.db_manager.save_vacancies([self.current_vacancy], self.active_profile['id'])
+            
+        except Exception as ex:
+            print(f"Metadata extraction error: {ex}")
 
-        # Update SQLite directly
-        self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
+        self.highlight_keywords()
 
     def translate_desc(self):
         # Local import to avoid circular dependency
@@ -623,9 +1023,10 @@ class SearchTab(ctk.CTkFrame):
             return
 
         # If we have a stored translation, just show it
-        if self.current_vacancy.get("translated_description"):
+        stored_translation = self.current_vacancy.get("translated_description")
+        if stored_translation and str(stored_translation).lower() != "nan":
             self.detail_text.delete("1.0", "end")
-            self.detail_text.insert("end", self.current_vacancy["translated_description"])
+            self.detail_text.insert("end", stored_translation)
             self.translate_btn.configure(text=TRANSLATIONS[lang]["show_original"])
             self.is_showing_translation = True
             return
@@ -656,11 +1057,15 @@ class SearchTab(ctk.CTkFrame):
             self.translate_btn.configure(state="normal")
 
     def analyze_skills_local(self):
-        """Extracts skills from the current description text."""
+        """Extracts skills from the original description text, even if translation is shown."""
         if not self.current_vacancy: return
         
-        desc = self.detail_text.get("1.0", "end").strip()
-        if not desc or len(desc) < 20: 
+        # Always use original description and title for better accuracy
+        orig_desc = self.current_vacancy.get("description", "").strip()
+        orig_title = self.current_vacancy.get("title", "").strip()
+        full_text = f"{orig_title}\n{orig_desc}"
+
+        if not orig_desc or len(orig_desc) < 20: 
             messagebox.showwarning("No Content", "Description is too short to analyze.")
             return
 
@@ -670,10 +1075,8 @@ class SearchTab(ctk.CTkFrame):
             try:
                 # Use the refactored SkillExtractor
                 extractor = SkillExtractor()
-                found_skills_list = extractor.extract_from_text(desc)
+                found_skills_list = extractor.extract_from_text(full_text)
                 
-                # Combine with any existing manual skills if desired, or just overwrite
-                # found_skills_list is now a list, so join works correctly as intentioned
                 skills_str = ", ".join(found_skills_list)
                 
                 def update_ui():
@@ -755,7 +1158,11 @@ class SearchTab(ctk.CTkFrame):
         id_lbl.pack(side="left", padx=(10, 4))
         
         # Bold title (Headline)
-        title_lbl = ctk.CTkLabel(content_frame, text=vacancy.get('title', 'Unknown Title'), 
+        # Apply simplify_title to remove genres (m/w/d) etc.
+        raw_title = vacancy.get('title', 'Unknown Title')
+        cleaned_title = simplify_title(raw_title, company, location)
+        
+        title_lbl = ctk.CTkLabel(content_frame, text=cleaned_title, 
                                font=ctk.CTkFont(size=12, weight="bold"), 
                                anchor="w",
                                text_color=None if is_active else ("#808080", "#606060")) # Dim the title if inactive
@@ -800,6 +1207,39 @@ class SearchTab(ctk.CTkFrame):
         self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
         messagebox.showinfo("Success", "Vacancy marked as applied!")
 
+    def move_to_status(self, new_status):
+        """Unified method for state transitions."""
+        if not self.current_vacancy or not self.active_profile: return
+        
+        # Capture current metadata before moving
+        self.current_vacancy["company"] = self.company_entry.get().strip()
+        self.current_vacancy["location"] = self.location_entry.get().strip()
+        self.current_vacancy["description"] = self.detail_text.get("1.0", "end").strip()
+        
+        old_status = self.current_vacancy.get("status", "search_result")
+        self.current_vacancy["status"] = new_status
+        
+        # Add timestamp for the transition if it doesn't exist
+        field_map = {
+            "applied": "applied_date",
+            "response_received": "response_date",
+            "interview": "interview_date",
+            "offer": "offer_date"
+        }
+        if new_status in field_map:
+            self.current_vacancy[field_map[new_status]] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        self.db_manager.save_vacancies([self.current_vacancy], self.active_profile["id"])
+        
+        # Refresh UI
+        self.update_docs_displays()
+        
+        # UI Feedback
+        lang = getattr(self.master, 'lang', 'UA')
+        titles = {"applied": "Applied", "response_received": "Response Received", "interview": "Interview Scheduled"}
+        msg = f"Status updated to: {titles.get(new_status, new_status)}"
+        messagebox.showinfo("Status Update", msg)
+
     def toggle_scraping(self):
         if not getattr(self.master, 'is_verified', False):
             messagebox.showwarning("Unverified", "This feature is only available in the official version from GitHub.")
@@ -811,14 +1251,40 @@ class SearchTab(ctk.CTkFrame):
             self.stop_scraping()
 
     def start_scraping(self):
+        # Gathering settings
+        sources = self.ms_sources.get_selected()
+        
+        # --- StepStone Safety Logic ---
+        if "StepStone" in sources:
+            import time
+            app_settings = self.config_manager.get_app_settings()
+            last_ss = app_settings.get("last_stepstone_search_ts", 0)
+            now = time.time()
+            
+            # Recommendation: 15 minutes (900 seconds)
+            if (now - last_ss) < 900:
+                elapsed_min = int((now - last_ss) // 60)
+                msg = f"StepStone search was performed {elapsed_min} minutes ago.\n\n" \
+                      "Searching too often might lead to a temporary IP block (403 Forbidden).\n\n" \
+                      "Recommended interval: 15 minutes.\n" \
+                      "Do you want to continue StepStone search anyway?"
+                
+                # Custom silent dialog
+                if not messagebox.askyesno("StepStone Caution", msg, master=self.master):
+                    # Filter out StepStone for this specific run
+                    sources = [s for s in sources if s != "StepStone"]
+                    if not sources: return # Abort if only StepStone was selected
+
+            # Update last search timestamp
+            self.config_manager.save_app_settings({"last_stepstone_search_ts": now})
+
         self.is_running = True
         self.search_btn.configure(text="CANCEL / STOP", fg_color="#D32F2F", hover_color="#B71C1C")
         self.progress_bar.set(0)
         
-        # Gathering settings
         roles = self.ms_roles.get_selected()
         levels = self.ms_levels.get_selected()
-        sources = self.ms_sources.get_selected()
+        # use the potentially filtered sources
         countries = self.ms_countries.get_selected()
         cities = self.ms_cities.get_selected()
         app_settings = self.config_manager.get_app_settings()
@@ -828,7 +1294,7 @@ class SearchTab(ctk.CTkFrame):
         except (ValueError, TypeError):
             limit = 10
         
-        # Start thread
+        # Start thread with modified sources
         self.scraping_thread = threading.Thread(target=self.run_scraping_process, 
                                               args=(roles, levels, sources, countries, cities, limit))
         self.scraping_thread.daemon = True
@@ -887,9 +1353,12 @@ class SearchTab(ctk.CTkFrame):
                     has_aggregator = True
             else:
                 consolidated_sources.append(s)
-        
-        search_locations = [normalize_location(c) for c in cities] if cities else ["Germany"]
+
+        # Updated default to 'Deutschland' for better compatibility with German sources (esp. AA)
+        search_locations = [normalize_location(c) for c in cities] if cities else ["Deutschland"]
         country_code = countries[0].lower() if countries else "de"
+
+
 
         adzuna = AdzunaScraper()
         aa = ArbeitsagenturScraper()
@@ -912,6 +1381,9 @@ class SearchTab(ctk.CTkFrame):
                     
                     current_step += 1
                     status_text = f"Searching {q} in {loc} ({source_name})..."
+                    if "stepstone" in source_name.lower():
+                        status_text = f"Polite scan: {q} on StepStone..."
+                    
                     self.master.after(0, lambda t=status_text: self.status_label.configure(text=t))
                     
                     # Even if no jobs found, update search progress to show we are moving
@@ -941,6 +1413,8 @@ class SearchTab(ctk.CTkFrame):
                             from scrapers.xing import XingScraper
                             found_at_once = XingScraper().fetch_jobs(query=q, location=loc)
                         elif "stepstone" in s_lower:
+                            import random
+                            time.sleep(random.uniform(4, 8)) # Be human-like for StepStone
                             from scrapers.stepstone import StepStoneScraper
                             found_at_once = StepStoneScraper().fetch_jobs(query=q, location=loc)
                         
@@ -968,9 +1442,12 @@ class SearchTab(ctk.CTkFrame):
                                 # Relaxed city match: keep all results from the requested cities (and their radius)
                                 # but still apply the country filter above to avoid far-away cities.
                                 if cities:
-                                    # Since we trust the scraper's search radius, we don't strictly enforce 
-                                    # the city name match anymore, unless it belongs to a skipped country.
-                                    pass 
+                                    # Hard filter: if cities were selected, the found location MUST contain 
+                                    # at least one of the selected city names.
+                                    loc_lower = location.lower()
+                                    if not any(c.lower() in loc_lower for c in cities):
+                                        # Skip far-away "sponsored" results (e.g. Hamburg result in Munich search)
+                                        continue
 
                                 sig = get_job_signature(title, company, location)
                                 
@@ -1002,86 +1479,290 @@ class SearchTab(ctk.CTkFrame):
         logger.log(f"FINISHED: {count} new vacancies found.")
 
     def show_add_url_dialog(self):
-        if not getattr(self.master, 'is_verified', False):
+        # Verification check
+        is_verified = getattr(self.master, 'is_verified', False)
+        if not is_verified:
             messagebox.showwarning("Unverified", "Adding vacancies by URL is restricted in the unverified version.")
             return
 
-        lang = self.master.master.settings.get("language", "EN")
-        texts = TRANSLATIONS.get(lang, TRANSLATIONS["EN"])
+        lang = getattr(self.master, 'lang', "UA")
+        texts = TRANSLATIONS.get(lang, TRANSLATIONS["UA"])
         
-        dialog = ctk.CTkInputDialog(text=texts["enter_url"], title=texts["url_modal_title"])
-        url = dialog.get_input()
+        # 1. Custom URL Input Modal which supports context menus and paste buttons
+        modal = ctk.CTkToplevel(self)
+        modal.title(texts.get("url_modal_title", "Add Vacancy"))
+        modal.geometry("500x200")
+        modal.resizable(False, False)
+        modal.transient(self) # Keep on top of main window
+        modal.grab_set()      # Make it modal
         
-        if url and url.strip().startswith("http"):
-            url = url.strip()
-            # Simple metadata extraction
-            source = "Manual"
-            title = "Manual Entry"
-            try:
-                from urllib.parse import urlparse
-                domain = urlparse(url).netloc
-                if domain:
-                    source = domain.replace("www.", "").split(".")[0].capitalize()
-                
-                # Try to get something from path for title
-                path_parts = [p for p in urlparse(url).path.split("/") if p and len(p) > 3]
-                if path_parts:
-                    title = path_parts[-1].replace("-", " ").replace("_", " ").capitalize()
-            except:
-                pass
-            
-            # Create a simple vacancy object
-            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            profile_id = self.active_profile.get('id') if self.active_profile else None
-            # IMPORTANT: Signature MUST match what DB calculates to allow updates/wishlist
-            signature = get_job_signature(title, source, "Manual")
-            
-            vacancy = {
-                "signature": signature,
-                "api_id": f"manual_{int(datetime.now().timestamp())}",
-                "title": title,
-                "company": source,
-                "location": "Manual",
-                "country_api": "manual",
-                "salary_min": None,
-                "salary_max": None,
-                "description": f"Target URL: {url}\n\nAdded manually via link.",
-                "created": now,
-                "url": url,
-                "source": source,
-                "status": "search_result",
-                "is_active": 1,
-                "first_seen": now,
-                "last_seen": now,
-                "profile_id": profile_id
-            }
-            
-            # Save to DB
-            self.db_manager.save_vacancies([vacancy], profile_id=profile_id)
-            
-            # Show in UI (scroll to top)
-            self.add_vacancy_card(vacancy, is_new=True)
-            
-            # If we want to be fancy, we could try to fetch the real title in background
-            threading.Thread(target=self._refine_manual_vacancy, args=(vacancy,), daemon=True).start()
+        # Center the modal
+        modal.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() // 2) - (modal.winfo_width() // 2)
+        y = self.winfo_rooty() + (self.winfo_height() // 2) - (modal.winfo_height() // 2)
+        modal.geometry(f"+{x}+{y}")
 
-    def _refine_manual_vacancy(self, vacancy):
-        # Try to fetch page title
+        ctk.CTkLabel(modal, text=texts.get("enter_url", "Enter vacancy URL:"), font=ctk.CTkFont(size=13, weight="bold")).pack(pady=(20, 5))
+        
+        url_entry = ctk.CTkEntry(modal, width=440, height=30, placeholder_text="https://...")
+        url_entry.pack(padx=20, pady=5)
+        add_context_menu(url_entry)
+        url_entry.focus_set()
+
+        def on_add():
+            url = url_entry.get().strip()
+            if url and url.startswith("http"):
+                modal.destroy()
+                self._process_url_addition(url)
+            else:
+                messagebox.showwarning("Invalid Link", "Please enter a valid URL starting with http/https")
+
+        # Paste from clipboard button
+        def on_paste_and_add():
+            try:
+                paste_text = self.clipboard_get().strip()
+                if paste_text.startswith("http"):
+                    url_entry.delete(0, "end")
+                    url_entry.insert(0, paste_text)
+                    on_add() # Trigger immediate addition
+                else:
+                    messagebox.showwarning("Clipboard Warning", "Clipboard does not contain a valid URL starting with http")
+            except: pass
+
+        btn_frame = ctk.CTkFrame(modal, fg_color="transparent")
+        btn_frame.pack(pady=15)
+
+        # Clearer Paste & Add button
+        self.paste_add_btn = ctk.CTkButton(btn_frame, text=texts.get("paste_and_add", "Paste & Add"), 
+                                          width=140, fg_color="#FF9800", hover_color="#F57C00",
+                                          command=on_paste_and_add)
+        self.paste_add_btn.pack(side="left", padx=5)
+        
+        ctk.CTkButton(btn_frame, text=texts.get("add_item", "Add Link"), width=120, command=on_add).pack(side="left", padx=5)
+        ctk.CTkButton(btn_frame, text=texts.get("cancel", "Cancel"), width=80, fg_color="gray", command=modal.destroy).pack(side="left", padx=5)
+
+        # Allow Enter key to trigger Add
+        modal.bind("<Return>", lambda e: on_add())
+        modal.bind("<Escape>", lambda e: modal.destroy())
+
+    def _process_url_addition(self, url):
+        """Logic to create a placeholder and start background refinement."""
+        import hashlib
+        # Simple metadata extraction
+        source = "Manual"
+        title = "Manual Entry"
+        try:
+            from urllib.parse import urlparse
+            domain = urlparse(url).netloc
+            if domain:
+                source = domain.replace("www.", "").split(".")[0].capitalize()
+            
+            # Try to get something from path for title
+            path_parts = [p for p in urlparse(url).path.split("/") if p and len(p) > 3]
+            if path_parts:
+                last_part = path_parts[-1]
+                if not re.search(r'\d{5,}', last_part):
+                    title = last_part.replace("-", " ").replace("_", " ").capitalize()
+        except:
+            pass
+        
+        display_company = source
+        if source.lower() in ["stepstone", "xing", "adzuna"]:
+            display_company = "..."
+        
+        # Create a simple vacancy object
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        profile_id = self.active_profile.get('id') if self.active_profile else None
+        
+        # STABILITY: Use a unique placeholder signature based on URL 
+        # to avoid collisions and keep ID stable during refinement
+        url_hash = hashlib.md5(url.encode()).hexdigest()[:10]
+        signature = f"manual_{url_hash}"
+        
+        vacancy = {
+            "signature": signature,
+            "api_id": f"manual_{int(datetime.now().timestamp())}",
+            "title": title,
+            "company": display_company,
+            "location": "Manual",
+            "country_api": "manual",
+            "salary_min": 0,
+            "salary_max": 0,
+            "description": f"Target URL: {url}\n\nAdded manually via link. Click 'Fetch Description' to update data.",
+            "created": now,
+            "url": url,
+            "source": source.lower(),
+            "status": "search_result",
+            "is_active": 1,
+            "first_seen": now,
+            "last_seen": now,
+            "profile_id": profile_id
+        }
+        
+        # Save to DB - this will assign the ID to the vacancy dict
+        self.db_manager.save_vacancies([vacancy], profile_id=profile_id)
+        
+        # Update UI local list
+        if hasattr(self, 'found_vacancies'):
+            self.found_vacancies.insert(0, vacancy)
+            self.known_signatures.add(signature)
+
+        # Show in UI (at top)
+        self.add_vacancy_card(vacancy, is_new=True)
+        
+        # Try to fetch real title in background
+        threading.Thread(target=self._refine_manual_vacancy, args=(vacancy, signature), daemon=True).start()
+
+    def _refine_manual_vacancy(self, vacancy, old_signature):
+        # Try to fetch page title and meta
         try:
             import requests
             from bs4 import BeautifulSoup
-            headers = {'User-Agent': 'Mozilla/5.0'}
-            response = requests.get(vacancy["url"], headers=headers, timeout=10)
+            from description_manager import DescriptionManager
+            from data_utils import simplify_title, get_job_signature
+            
+            dm = DescriptionManager(db_path=self.db_manager.db_path)
+            headers = dm.get_headers(vacancy['url'])
+            
+            # StepStone specific fix - they check Referer and User-Agent
+            if 'stepstone' in vacancy['url']:
+                headers['Referer'] = 'https://www.google.com/'
+                headers['Accept-Language'] = 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7'
+                headers['Sec-Fetch-Dest'] = 'document'
+                headers['Sec-Fetch-Mode'] = 'navigate'
+                headers['Sec-Fetch-Site'] = 'cross-site'
+            
+            # Use random delay to seem more human
+            import random
+            time.sleep(random.uniform(2.0, 4.0))
+
+            response = requests.get(vacancy["url"], headers=headers, timeout=15)
             if response.status_code == 200:
-                soup = BeautifulSoup(response.text, 'html.parser')
-                title = soup.title.string if soup.title else None
-                if title:
-                    title = title.strip().split("|")[0].split("-")[0].strip()
-                    # Update vacancy in DB
-                    vacancy["title"] = title
-                    self.db_manager.save_vacancies([vacancy])
-        except:
-            pass
+                html_text = response.text
+                # Better check for blocking:
+                if len(html_text) < 5000 or any(x in html_text.lower() for x in ["security check", "captcha", "distil", "incapsula"]):
+                    from utils.logger import logger
+                    logger.log(f"Manual refinement BLOCKED by Anti-Bot: {vacancy['url']}", "WARNING")
+                    # Fallback metadata from URL and meta only
+                    soup = BeautifulSoup(html_text, 'html.parser')
+                    meta_title = soup.find('meta', property='og:title')
+                    if meta_title: vacancy["title"] = simplify_title(meta_title.get('content', '').split('|')[0])
+                    # Re-save even if blocked to at least update title from meta
+                    self.db_manager.delete_vacancy_permanently(old_signature)
+                    self.db_manager.save_vacancies([vacancy], profile_id=vacancy.get('profile_id'))
+                    self.after(0, self.restore_previous_results)
+                    return
+
+                soup = BeautifulSoup(html_text, 'html.parser')
+                
+                # 1. Scraping full content using our engine
+                extracted_data = None
+                
+                if 'stepstone' in vacancy['url']:
+                    extracted_data = dm.scrape_stepstone(response.text)
+                elif 'xing.com' in vacancy['url']:
+                    extracted_data = dm.scrape_xing(response.text)
+                else:
+                    extracted_data = dm.scrape_json_ld(response.text)
+
+                # 2. Extract better title if possible
+                real_title = None
+                h1 = soup.find('h1')
+                if h1:
+                    real_title = h1.get_text(strip=True)
+                
+                if not real_title or len(real_title) < 5:
+                    real_title = soup.title.string if soup.title else None
+                
+                if real_title:
+                    # Apply cleaning to remove (m/w/d) etc.
+                    real_title = re.sub(r'\s+[|\-–].*$', '', real_title).strip()
+                    vacancy["title"] = simplify_title(real_title)
+
+                # 3. Update extracted data
+                if extracted_data:
+                    if extracted_data.get('description'):
+                        vacancy['description'] = extracted_data['description']
+                    
+                    # Update Company & Location if available in extracted data
+                    if extracted_data.get('company') and extracted_data['company'] != "Manual":
+                        vacancy['company'] = extracted_data['company']
+                    if extracted_data.get('location') and extracted_data['location'] != "Manual":
+                        vacancy['location'] = extracted_data['location']
+
+                    # Try to extract salary 
+                    if not extracted_data.get('salary_min') or extracted_data.get('salary_min') == 0:
+                        s_min, s_max = dm.extract_salary_from_text(vacancy['description'])
+                        if s_min:
+                            vacancy['salary_min'] = s_min
+                            vacancy['salary_max'] = s_max
+                    else:
+                        vacancy['salary_min'] = extracted_data['salary_min']
+                        vacancy['salary_max'] = extracted_data['salary_max']
+
+                # 4. Try to improve company and location if they are placeholders
+                if vacancy["company"] == "Manual" or "." in vacancy["company"]:
+                    # Try to find common company markers on pages
+                    # StepStone or Xing specific or general meta
+                    meta_company = soup.find('meta', property='og:site_name') or \
+                                   soup.find('meta', property='og:title')
+                    if meta_company:
+                        c_text = meta_company.get('content', '').split('|')[0].strip()
+                        if c_text and len(c_text) > 2: vacancy["company"] = c_text
+                
+                if vacancy["location"] == "Manual":
+                    # Look for location markers (StepStone uses specific data-tests)
+                    loc_elem = soup.find('div', {'data-test': 'job-details-location'}) or \
+                               soup.find('span', class_=re.compile(r'location|Address|Ort', re.I))
+                    if loc_elem:
+                        l_text = loc_elem.get_text(" ", strip=True)
+                        if l_text: vacancy["location"] = l_text
+
+                # 5. Critical: Re-calculate signature with new real data
+                new_signature = get_job_signature(vacancy["title"], vacancy["company"], vacancy["location"])
+                v_sys_id = vacancy.get('id')
+                
+                # Replace placeholder with real record keeping the SAME system ID
+                with sqlite3.connect(self.db_manager.db_path) as conn:
+                    cursor = conn.cursor()
+                    
+                    # Check if another record already has this new real signature
+                    cursor.execute("SELECT id FROM vacancies WHERE signature = ? AND id != ?", (new_signature, v_sys_id))
+                    existing = cursor.fetchone()
+                    
+                    if existing:
+                        # Collision: this vacancy was already in our DB (maybe from a scrape)
+                        # Remove our current manual placeholder and redirect to the existing one
+                        cursor.execute("DELETE FROM vacancies WHERE id = ?", (v_sys_id,))
+                        conn.commit()
+                        self.after(0, self.restore_previous_results)
+                        return
+
+                    # No collision: Update placeholder with real data
+                    cursor.execute("""
+                        UPDATE vacancies SET 
+                            signature = ?, 
+                            title = ?, 
+                            company = ?, 
+                            location = ?, 
+                            description = ?,
+                            salary_min = ?,
+                            salary_max = ?
+                        WHERE id = ?
+                    """, (
+                        new_signature, vacancy["title"], vacancy["company"], vacancy["location"],
+                        vacancy["description"], vacancy.get('salary_min', 0), vacancy.get('salary_max', 0),
+                        v_sys_id
+                    ))
+                    conn.commit()
+
+                vacancy["signature"] = new_signature
+                # Refresh UI so user sees the "Python Developer" instead of "Manual Entry"
+                self.after(0, self.restore_previous_results)
+                
+        except Exception as e:
+            from utils.logger import logger
+            logger.log(f"Manual refinement error: {e}", "ERROR")
 
     def update_language(self, lang):
         texts = TRANSLATIONS[lang]
@@ -1098,11 +1779,13 @@ class SearchTab(ctk.CTkFrame):
         self.translate_btn.configure(text=texts["translate"])
         self.extract_skills_btn.configure(text=texts.get("find_skills", "Find Skills"))
         
-        self.resume_label.configure(text=texts["resume_file"])
-        self.req_label.configure(text=texts["request_file"])
-        self.resume_btn.configure(text=texts["select_file"])
-        self.req_btn.configure(text=texts["select_file"])
+        self.lbl_my_docs.configure(text=texts.get("application_docs", "My Documents:"))
+        self.lbl_resp_docs.configure(text=texts.get("response_docs", "Responses:"))
+        self.add_my_doc_btn.configure(text=texts.get("add_doc", "+ Add Document"))
+        self.add_resp_doc_btn.configure(text=texts.get("add_doc", "+ Add Response"))
         self.apply_btn.configure(text=texts["set_applied"])
+        self.btn_resp_received.configure(text=texts.get("response_received", "Got Response"))
+        self.btn_interview.configure(text=texts.get("interview", "Interview"))
         
         # Metadata editor labels
         self.lbl_company.configure(text=texts["company"])
@@ -1112,6 +1795,15 @@ class SearchTab(ctk.CTkFrame):
         self.save_meta_btn.configure(text=texts["save_changes"])
         self.desc_label.configure(text=texts.get("description", "Description"))
         self.save_desc_btn.configure(text=texts.get("save_desc", "Save Description"))
+        
+        # Tooltip-like paste icons
+        paste_txt = texts.get("paste", "Paste")
+        for btn in [self.paste_comp_btn, self.paste_loc_btn, self.paste_salary_btn]:
+            # Keep the Salary one different as it implies "Smart" logic (notebook icon)
+            if btn != self.paste_salary_btn:
+                btn.configure(text="📋")
+
+        self.paste_desc_btn.configure(text=f"📋 {paste_txt}")
 
         # Update components with base label text
         self.ms_roles.label_text_base = texts["roles"]

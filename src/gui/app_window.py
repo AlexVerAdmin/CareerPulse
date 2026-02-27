@@ -8,7 +8,8 @@ from gui.tabs.help_tab import HelpTab
 from utils.translations import TRANSLATIONS
 from utils.config_manager import ConfigManager
 from database import DatabaseManager
-from tkinter import messagebox, simpledialog
+from tkinter import simpledialog
+from gui.gui_utils import messagebox
 from PIL import Image, ImageTk
 
 class CareerPulseApp(ctk.CTk):
@@ -260,11 +261,11 @@ class CareerPulseApp(ctk.CTk):
         elif name == "dashboard":
             self.dashboard_button.configure(fg_color=("gray82", "gray28"), text_color=("#3B8ED0", "#1F6AA5"))
             self.dashboard_tab.grid(row=2, column=0, sticky="nsew", padx=20, pady=20)
-            self.dashboard_tab.refresh_data()
+            self.dashboard_tab.refresh_data() # Now uses _stale flag by default
         elif name == "kanban":
             self.kanban_button.configure(fg_color=("gray82", "gray28"), text_color=("#3B8ED0", "#1F6AA5"))
             self.kanban_tab.grid(row=2, column=0, sticky="nsew", padx=20, pady=20)
-            self.kanban_tab.load_data()
+            self.kanban_tab.load_data() # Kanban could also use _stale flag eventually
         elif name == "settings":
             self.settings_button.configure(fg_color=("gray82", "gray28"), text_color=("#3B8ED0", "#1F6AA5"))
             self.settings_tab.grid(row=2, column=0, sticky="nsew", padx=20, pady=20)

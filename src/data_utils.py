@@ -125,46 +125,51 @@ def simplify_title(title, company=None, location=None):
     """
     Удаляет (m/w/d), (gn) и прочие гендерные приписки для чистоты отображения.
     Также исправляет кодировку и удаляет дублирование частей (например, от Adzuna).
-    Если переданы компания и город, удаляет их из названия, если они туда 'затекли'.
     """
     if not title: return ""
-    # Фикс кодировки
     title = fix_mojibake(title)
     
-    # Удаляем гендерные приписки и "all genders"
-    clean = re.sub(r'[\(\[/]*(m/w/d|f/m/d|w/m/d|m/f/d|gn|m/w/x|x/m/w|d/m/w|w/m/x|all genders|any gender)[\)\]/]*', '', title, flags=re.IGNORECASE)
+    # 1. Broadly identify all gender suffixes including all separators and bracket styles
+    # Covers: (m/w/d), / f/m/d, (m,w,d), (all genders), (gn), [m/w/d], (m|w|d)
+    gender_pat = r'[\(\[/|]*\b(m/w/d|f/m/d|w/m/d|m/f/d|gn|m/w/x|x/m/w|d/m/w|w/m/x|all\s?genders|any\s?gender|m,w,d|f,m,d|m/w/diverse|m/w/x|m/f/h|divers|m\|w\|d|m/w/d/x|w/m/d/x)\b[\)\]/|]*'
+    clean = re.sub(gender_pat, '', title, flags=re.IGNORECASE)
     
-    # Удаляем части из Adzuna, которые дублируются (через точку или точку с запятой)
-    # Используем больше разделителей: . ; | /
+    # Also catch common variations like dots: m.w.d or simple (m/w)
+    clean = re.sub(r'[\(\[/]*m\.\s?w\.\s?d[\)\]/]*', '', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'\s+[\(/][mwf/]+[\)/]', '', clean, flags=re.IGNORECASE) # Catch (m/w), (w/m)
+    
+    # Remove stand-alone (m/f/d) or similar residue with more flexible patterns
+    clean = re.sub(r'\s+[\(/][mfwdgnx/|,\s]+[\)/]', '', clean, flags=re.IGNORECASE)
+
+    # 2. Handle site-specific garbage (StepStone/Adzuna)
+    # StepStone often has trailing site name or "Job in Berlin"
+    if company and str(company).lower() in clean.lower():
+        clean = clean.replace(str(company), "").replace(str(company).upper(), "")
+    
+    # Split by common site separators: . ; | -
     parts = [p.strip() for p in re.split(r'[\.\;\|]', clean) if p.strip()]
-    
     if len(parts) > 1:
         unique_parts = []
         seen_norms = set()
         
-        # Если у нас есть компания и город, нормализуем их для сравнения
         comp_norm = re.sub(r'[^a-zA-Z0-9]', '', str(company or "")).lower()
         loc_norm = re.sub(r'[^a-zA-Z0-9]', '', str(location or "")).lower()
 
         for p in parts:
             p_norm = re.sub(r'[^a-zA-Z0-9]', '', p).lower()
-            # Проверяем, не дублирует ли часть другую часть, название компании или город
             if p_norm and p_norm not in seen_norms:
                 if comp_norm and p_norm == comp_norm: continue
                 if loc_norm and p_norm == loc_norm: continue
-                
                 unique_parts.append(p)
                 seen_norms.add(p_norm)
         
-        if unique_parts:
-            clean = " / ".join(unique_parts) # Красивый разделитель для реально разных частей
-        else:
-            clean = parts[0] # Fallback
+        clean = " ".join(unique_parts) if unique_parts else parts[0]
     
-    # Удаляем " (m/w/d)" если оно осталось в конце без скобок
-    clean = re.sub(r'\s+m/w/d\s*$', '', clean, flags=re.IGNORECASE)
-
-    # Удаляем лишние пробелы
+    # 3. Final cleanup of leading/trailing separators
+    clean = re.sub(r'^\s*[\-/|,.]+\s*', '', clean) # leading
+    clean = re.sub(r'\s*[\-/|,.!]+\s*$', '', clean) # trailing
+    
+    # Remove double spaces
     return re.sub(r'\s+', ' ', clean).strip()
 
 if __name__ == "__main__":

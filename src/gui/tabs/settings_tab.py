@@ -110,7 +110,7 @@ class SettingsTab(ctk.CTkScrollableFrame):
 
         # Load existing data
         app_settings = self._app.config_manager.get_app_settings()
-        self.limit_entry.insert(0, str(app_settings.get("session_limit", "100")))
+        self.limit_entry.insert(0, str(app_settings.get("session_limit", "10")))
         
         self.app_id_entry.insert(0, os.getenv("ADZUNA_APP_ID", ""))
         self.app_key_entry.insert(0, os.getenv("ADZUNA_APP_KEY", ""))

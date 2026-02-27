@@ -4,8 +4,8 @@ import os
 import json
 import uuid
 import platform
-import tkinter.messagebox as messagebox
 import webbrowser
+from gui.gui_utils import messagebox
 
 CURRENT_VERSION = "1.0.0"
 # Используй скрытую папку или имя, чтобы пользователь сразу не нашел

@@ -1,5 +1,6 @@
 pandas
 requests
+brotli
 beautifulsoup4
 selenium
 selenium-stealth
@@ -8,6 +9,7 @@ python-dotenv
 packaging
 Pillow
 openpyxl
+matplotlib
 
 # Optional, for a more modern appearance
 darkdetect
